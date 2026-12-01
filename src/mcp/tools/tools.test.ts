@@ -11,7 +11,7 @@ import { openDatabase } from '../../db.js';
 import { makePdf } from '../../test-fixtures.js';
 import { listChatsTool, readChatTool, searchTool, markReadTool, statusTool, groupInfoTool } from './chats.js';
 import { filesToLinkTool, getFileTool, listFilesTool } from './files.js';
-import { botTool, createUploadLinkTool, reactTool, sendFileTool, sendMessageTool, sendVoiceTool } from './send.js';
+import { botTool, createUploadLinkTool, editMessageTool, reactTool, sendFileTool, sendMessageTool, sendVoiceTool } from './send.js';
 import { createMcpServer } from '../server.js';
 import { allTools } from './index.js';
 import { spawnSync } from 'node:child_process';
@@ -267,6 +267,19 @@ test('react: one emoji on a message; removed with remove: true', async () => {
   await call(reactTool, { chat: GROUP, message_id: m.id, remove: true }, ctx);
   assert.equal(ctx.tg.reactions[1]!.emoji, '');
   assert.equal((await call(reactTool, { chat: GROUP, message_id: 999_999, emoji: '👍' }, ctx)).isError, true);
+});
+
+test('edit: the own messages of the user get new text; others are refused', async () => {
+  const ctx = seeded();
+  const mine = ctx.tg.add(GROUP, { text: 'On se voit a 18h', out: true, senderName: 'me' });
+  const theirs = ctx.tg.add(GROUP, { text: 'Je propose 1100 €', senderName: 'Alice Martin' });
+  const ok = await call(editMessageTool, { chat: GROUP, message_id: mine.id, text: 'On se voit à 18h30' }, ctx);
+  assert.equal(ok.isError, false, ok.text);
+  assert.deepEqual(ctx.tg.edits, [{ chatId: GROUP, messageId: mine.id, text: 'On se voit à 18h30' }]);
+  assert.match(ok.text, /"before": "On se voit a 18h"/);
+  assert.match((await call(editMessageTool, { chat: GROUP, message_id: theirs.id, text: 'x' }, ctx)).text, /Only messages the user sent/);
+  assert.match((await call(editMessageTool, { chat: GROUP, message_id: mine.id, text: 'Rappelle [phone]' }, ctx)).text, /blank to fill/);
+  assert.equal(ctx.tg.edits.length, 1);
 });
 
 test('schedule: a message for later is queued with its recipient and local time, listed, and cancelled', async () => {

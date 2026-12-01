@@ -581,6 +581,21 @@ export class TelegramService implements TelegramPort {
     });
   }
 
+  async editText(chatId: string, messageId: number, text: string): Promise<void> {
+    await this.call(async (c) => {
+      const peer = await this.peer(c, chatId);
+      try {
+        await c.editMessage(peer, { message: messageId, text });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/MESSAGE_NOT_MODIFIED/.test(msg)) return;
+        if (/MESSAGE_EDIT_TIME_EXPIRED/.test(msg)) throw new ToolInputError('Telegram no longer allows editing this message (too old). Send a short correction instead.');
+        if (/MESSAGE_AUTHOR_REQUIRED|MESSAGE_ID_INVALID/.test(msg)) throw new ToolInputError('That message cannot be edited: only messages the user sent, and not deleted ones.');
+        throw err;
+      }
+    });
+  }
+
   async sendText(chatId: string, text: string, replyTo?: number): Promise<number> {
     return this.call(async (c) => {
       const peer = await this.peer(c, chatId);

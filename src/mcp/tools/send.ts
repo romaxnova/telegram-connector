@@ -292,4 +292,31 @@ export const reactTool = defineTool({
   },
 });
 
-export const sendTools = [sendMessageTool, sendFileTool, sendVoiceTool, reactTool, createUploadLinkTool, listUploadsTool, botTool];
+export const editMessageTool = defineTool({
+  name: 'telegram_edit_message',
+  title: 'Edit a sent Telegram message',
+  description:
+    "Replaces the text of a message the user sent, or the caption of a file or photo they sent, as Telegram's own Edit does: everyone sees the new text marked \"edited\". Give the whole new text, not just the changed words. Unless the user dictated the new wording, show it first and edit once they agree.",
+  inputSchema: {
+    chat: chatParam,
+    message_id: z.union([z.string().max(30), z.number().int()]).describe("The user's message to change (the id after # in telegram_read_chat, or message_id from a send)."),
+    text: z.string().min(1).max(4096).describe('The complete new text (or caption).'),
+    allow_placeholders: z.boolean().optional().describe('true only when the user confirmed that a [blank]-looking part of the text belongs there.'),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  async handler(args, ctx) {
+    const blank = placeholderIn(args.text);
+    if (blank && !args.allow_placeholders) return errorResult(`The text still has a blank to fill: ${blank}. Ask the user for that detail, or pass allow_placeholders: true if it belongs there.`);
+    const chat = await resolveChat(ctx, args.chat);
+    const id = messageId(args.message_id);
+    const [m] = await ctx.tg.messages(chat.id, [id]);
+    if (!m) throw new ToolInputError(`No message ${id} in ${chat.name}.`);
+    if (!m.out) return errorResult('Only messages the user sent can be edited.');
+    if (m.media && args.text.length > 1024) return errorResult('A caption is limited to 1024 characters.');
+    if ((m.text ?? '') === args.text) return jsonResult({ edited: false, note: 'The new text is the same as the current one.' });
+    await ctx.tg.editText(chat.id, id, args.text);
+    return jsonResult({ edited: true, chat: chat.name, message_id: id, before: (m.text ?? '').slice(0, 300), after: args.text.slice(0, 300) });
+  },
+});
+
+export const sendTools = [sendMessageTool, sendFileTool, sendVoiceTool, reactTool, editMessageTool, createUploadLinkTool, listUploadsTool, botTool];
