@@ -2,6 +2,7 @@
  * Entry point: wires configuration, storage, the Telegram connection and the HTTP app together.
  */
 import { ScheduledSender, ScheduledStore } from './schedule/scheduled.js';
+import { ApprovalStore } from './security/approvals.js';
 import sharp from 'sharp';
 import { MediaTextCache } from './media/media-text.js';
 import { loadConfig, ConfigError } from './config.js';
@@ -58,11 +59,13 @@ function main(): void {
   const tg = new TelegramService(secrets, log, config.telegramApi);
   const mediaText = new MediaTextCache(db, keys);
   const scheduled = new ScheduledStore(db, keys);
+  const approvals = new ApprovalStore(db, keys);
   tg.onLogout = () => {
     mediaText.clear();
     scheduled.clear();
+    approvals.clear();
   };
-  const app = createApp({ config, log, store, clients, provider, tools: allTools, tg, uploads, mediaText, scheduled });
+  const app = createApp({ config, log, store, clients, provider, tools: allTools, tg, uploads, mediaText, scheduled, approvals });
   const server = app.listen(config.port, '0.0.0.0', (err?: Error) => {
     if (err) {
       log.error('could not start listening', { port: config.port, error: err.message });
@@ -103,6 +106,7 @@ function main(): void {
         cleanupExpired(db);
         store.pruneClients(30 * DAY_S);
         uploads.sweep();
+        approvals.sweep();
         compact(db);
         logMemory();
       } catch (err) {

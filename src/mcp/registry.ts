@@ -3,6 +3,7 @@
  * that keep results compact for claude.ai's limited context.
  */
 import type { ScheduledStore } from '../schedule/scheduled.js';
+import type { ApprovalStore } from '../security/approvals.js';
 import type { MediaTextCache } from '../media/media-text.js';
 import * as z from 'zod';
 import type { CallToolResult } from '@modelcontextprotocol/server';
@@ -24,6 +25,10 @@ export interface ToolContext {
   mediaText?: MediaTextCache;
   /** Messages waiting to be sent later (telegram_schedule_send). */
   scheduled?: ScheduledStore;
+  /** Sends held until the owner approves them, and the chats approved so far (security/approvals.ts). */
+  approvals?: ApprovalStore;
+  /** Set only while the owner's approval page runs a held call: the id of that pending action, which lets it through the hold. */
+  approved?: string;
 }
 
 export interface ToolAnnotations {
