@@ -12,6 +12,8 @@ export interface ChatInfo {
   kind: ChatKind;
   username?: string;
   phone?: string;
+  /** A person in the account's saved contacts. */
+  contact?: boolean;
   unread: number;
   mentions?: number;
   archived: boolean;
@@ -20,6 +22,8 @@ export interface ChatInfo {
   /** Unix seconds of the last message. */
   lastDate?: number;
   lastPreview?: string;
+  /** The last message was sent by the account itself. */
+  lastOut?: boolean;
   members?: number;
 }
 
@@ -48,6 +52,8 @@ export interface MessageInfo {
   replyToId?: number;
   forwardedFrom?: string;
   edited?: boolean;
+  /** Links whose shown text hides their address (text links), as phishing uses them. */
+  links?: { url: string; text?: string }[];
   /** Inline keyboard (bots): button labels, row by row. */
   buttons?: string[][];
   views?: number;
@@ -108,6 +114,8 @@ export interface TelegramPort {
   resolve(ref: string): Promise<ChatInfo | undefined>;
   history(chatId: string, opts: HistoryOptions): Promise<MessageInfo[]>;
   search(opts: SearchOptions): Promise<MessageInfo[]>;
+  /** Whether the account itself ever sent a message in this chat (one search on Telegram, limit 1). */
+  wroteIn(chatId: string): Promise<boolean>;
   /** Some messages of a chat by id. */
   messages(chatId: string, ids: number[]): Promise<MessageInfo[]>;
   download(chatId: string, messageId: number): Promise<{ data: Buffer; filename?: string; mimetype?: string }>;

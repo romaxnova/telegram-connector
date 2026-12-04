@@ -6,6 +6,7 @@ import * as z from 'zod';
 import { defineTool, errorResult, jsonResult, ToolInputError, type ToolContext } from '../registry.js';
 import { chatParam, resolveChat } from './common.js';
 import { placeholderIn } from './send.js';
+import { holdIfNew } from '../../security/approvals.js';
 import { localTime, parseSendAt, type ScheduledMessage, type ScheduledStore } from '../../schedule/scheduled.js';
 
 function store(ctx: ToolContext): ScheduledStore {
@@ -31,7 +32,8 @@ export const scheduleSendTool = defineTool({
   description:
     'Sends a text message later, at send_at, from the server itself: no chat needs to be open, and it survives restarts. Use it for "send it tomorrow at 8:30". ' +
     'Same rule as sending now: unless the user dictated the exact words, show them the text, the recipient and the time first, and schedule only once they agree. ' +
-    "If Telegram is disconnected at that time the server keeps trying for 6 hours; if it cannot send, it says so in the user's Saved Messages. telegram_list_scheduled shows what is waiting, telegram_cancel_scheduled cancels.",
+    "If Telegram is disconnected at that time the server keeps trying for 6 hours; if it cannot send, it says so in the user's Saved Messages. telegram_list_scheduled shows what is waiting, telegram_cancel_scheduled cancels. " +
+    'A first message to a chat this account never wrote in is held when it is scheduled: the result has held_for_approval and an approve_url the user opens to schedule it; give the user that link and do not try another way.',
   inputSchema: {
     chat: chatParam,
     text: z.string().min(1).max(20_000),
@@ -50,6 +52,8 @@ export const scheduleSendTool = defineTool({
       return errorResult((err as Error).message);
     }
     const chat = await resolveChat(ctx, args.chat);
+    const held = await holdIfNew(ctx, 'telegram_schedule_send', args, chat, () => ({ action: 'Schedule a message', text: args.text, sendAt: localTime(sendAt, ctx.config.defaultTimezone) }));
+    if (held) return held;
     let m: ScheduledMessage;
     try {
       m = s.add({ chatId: chat.id, chatName: chat.name, text: args.text, sendAt });

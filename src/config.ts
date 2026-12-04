@@ -44,6 +44,8 @@ export interface Config {
   ocr: OcrConfig | undefined;
   /** Bots (usernames, lower case, without @) Claude may talk to through telegram_bot. Empty: none. */
   botAllowlist: string[];
+  /** First messages to a chat the account never wrote in wait for the owner's tap on an approval page (NEW_RECIPIENT_APPROVAL, on by default). */
+  newRecipientApproval: boolean;
   /** Redirect URIs an OAuth client may use. Loopback entries match any port; an entry ending in "/*" any one last path segment. */
   allowedRedirectUris: string[];
   /** Hosts from which Client ID Metadata Documents may be fetched. */
@@ -234,6 +236,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     transcribe: transcribeConfig(env),
     ocr: ocrConfig(env),
     botAllowlist: list(optional(env, 'TELEGRAM_BOT_ALLOWLIST', '').toLowerCase()).map((b) => b.replace(/^@/, '')),
+    newRecipientApproval: bool(env, 'NEW_RECIPIENT_APPROVAL', true),
     allowedRedirectUris: [...DEFAULT_REDIRECT_URIS, ...list(optional(env, 'EXTRA_REDIRECT_URIS', ''))],
     cimdAllowedHosts: list(optional(env, 'CIMD_ALLOWED_HOSTS', 'claude.ai').toLowerCase()),
     dcrEnabled: bool(env, 'DCR_ENABLED', true),

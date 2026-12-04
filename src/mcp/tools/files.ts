@@ -10,7 +10,10 @@ import { localEstimate, MediaTextError, ocr, remembered, rememberedSoon, transcr
 const LOCAL_WAIT_MS = 40_000;
 import * as z from 'zod';
 import { clip, clipNote, defineTool, jsonResult, textResult, ToolInputError, withImage, type ToolContext } from '../registry.js';
-import { chatParam, fmt, mediaPhrase, messageId, parseWhen, resolveChat, sinceParam, untilParam } from './common.js';
+import { chatParam, fmt, mediaPhrase, messageId, parseWhen, resolveChat, sinceParam, THIRD_PARTY_NOTE, untilParam } from './common.js';
+import type { CallToolResult } from '@modelcontextprotocol/server';
+import { isKnownChat, knownChats } from '../../security/approvals.js';
+import { messageWarnings, SECURITY_NOTE } from '../../security/warnings.js';
 import { FILE_KINDS, type ChatInfo, type FileFilter, type MessageInfo } from '../../telegram/types.js';
 import { humanSize, MAX_IMAGE_BYTES, readFileContent } from '../extract/readable.js';
 import { extensionForMime, sniffMime, VIEWABLE_IMAGE_TYPES } from '../file-types.js';
@@ -44,7 +47,7 @@ export const listFilesTool = defineTool({
   name: 'telegram_list_files',
   title: 'Browse files shared on Telegram',
   description:
-    'Lists files shared in one chat, or across all chats with type set, newest first: documents (PDF, Word, Excel…), photos, videos, audio, voice notes, or messages with links. Each comes with its chat_id and message_id for telegram_get_file (read it) and telegram_files_to_link (move it to Drive, Gmail or WhatsApp). query narrows by words in the caption or file name.',
+    'Lists files shared in one chat, or across all chats with type set, newest first: documents (PDF, Word, Excel…), photos, videos, audio, voice notes, or messages with links. Each comes with its chat_id and message_id for telegram_get_file (read it) and telegram_files_to_link (move it to Drive, Gmail or WhatsApp). query narrows by words in the caption or file name.' + THIRD_PARTY_NOTE,
   inputSchema: {
     chat: chatParam.optional(),
     type: z.enum(['document', 'photo', 'video', 'audio', 'voice', 'link']).optional().describe('Default document.'),
@@ -69,11 +72,15 @@ export const listFilesTool = defineTool({
       beforeId: args.before !== undefined ? messageId(args.before) : undefined,
     });
     if (!hits.length) return jsonResult({ count: 0, note: `No ${type}s${chat ? ` in ${chat.name}` : ''}${args.query ? ` matching "${args.query}"` : ''}.` });
-    const names = chat ? undefined : new Map((await ctx.tg.dialogs()).map((c) => [c.id, c.name]));
-    return jsonResult({
-      timezone: tz,
-      files: hits.map((m) => ({
-        chat: chat ? undefined : (names?.get(m.chatId) ?? m.chatId),
+    const dialogs = new Map((await ctx.tg.dialogs()).map((c) => [c.id, c]));
+    if (chat) dialogs.set(chat.id, chat);
+    const chatOf = (id: string): ChatInfo => dialogs.get(id) ?? { id, name: id, kind: 'group', unread: 0, archived: false, pinned: false };
+    const known = await knownChats(ctx, [...new Set(hits.filter((m) => !m.out && m.text).map((m) => m.chatId))].map(chatOf), { seen: hits });
+    const files = hits.map((m) => {
+      const c = chatOf(m.chatId);
+      const k = known.get(m.chatId);
+      return {
+        chat: chat ? undefined : c.name,
         chat_id: m.chatId,
         message_id: m.id,
         from: m.senderName,
@@ -83,8 +90,15 @@ export const listFilesTool = defineTool({
         mime_type: m.media?.mimetype,
         size: m.media?.size ? humanSize(m.media.size) : undefined,
         caption: m.text,
-      })),
+        warning: messageWarnings(m, dialogs.has(m.chatId) ? c : undefined, k !== true),
+        unknown_sender: (!m.out && k === false && !c.contact) || undefined,
+      };
+    });
+    return jsonResult({
+      timezone: tz,
+      files,
       next_before: chat && hits.length >= (args.limit ?? 30) ? hits[hits.length - 1]!.id : undefined,
+      security_note: files.some((f) => f.warning.length) ? SECURITY_NOTE : undefined,
     });
   },
 });
@@ -93,7 +107,7 @@ export const getFileTool = defineTool({
   name: 'telegram_get_file',
   title: 'Read a file from Telegram',
   description:
-    'Downloads the file of a message and returns its content: PDFs as text page by page, Word as Markdown, Excel as CSV, PowerPoint as text, text files as they are, photos as an image you can look at (scaled down to fit) with the text read from them (OCR), voice messages, audio, round video messages and short videos as a transcript. Long text is paged with offset/max_chars, PDFs also by page number (pages). Scanned PDFs are read by OCR, a few pages per call. Documents, transcripts and photo text are worked out once and remembered, so reading on is fast.',
+    'Downloads the file of a message and returns its content: PDFs as text page by page, Word as Markdown, Excel as CSV, PowerPoint as text, text files as they are, photos as an image you can look at (scaled down to fit) with the text read from them (OCR), voice messages, audio, round video messages and short videos as a transcript. Long text is paged with offset/max_chars, PDFs also by page number (pages). Scanned PDFs are read by OCR, a few pages per call. Documents, transcripts and photo text are worked out once and remembered, so reading on is fast.' + THIRD_PARTY_NOTE,
   inputSchema: {
     chat: chatParam,
     message_id: z.union([z.string().max(30), z.number().int()]).describe('The id after # in telegram_read_chat, or message_id from telegram_list_files.'),
@@ -105,52 +119,79 @@ export const getFileTool = defineTool({
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   async handler(args, ctx) {
     const { chat, msg } = await fileMessage(ctx, args.chat, args.message_id);
-    // A document read before is answered from its remembered text, without downloading it again.
-    let fetched: Awaited<ReturnType<typeof ctx.tg.download>> | undefined;
-    if (msg.kind === 'document') {
-      const name = msg.media?.filename ?? fileName(msg);
-      const head = `${name} (${msg.media?.size ? humanSize(msg.media.size) : 'size unknown'}, ${msg.media?.mimetype ?? 'unknown type'}) from ${msg.senderName} in ${chat.name}, ${fmt(msg.date, ctx.config.defaultTimezone)}${msg.text ? `\nCaption: ${msg.text}` : ''}`;
-      const doc = await readDocument({
-        ref: `${chat.id}:${msg.id}`,
-        mimeType: msg.media?.mimetype,
-        filename: name,
-        load: async () => (fetched ??= await ctx.tg.download(chat.id, msg.id)).data,
-        ...(args.pages ? { pages: args.pages } : {}),
-        maxChars: args.max_chars ?? 40_000,
-        offset: args.offset ?? 0,
-        ...(ctx.mediaText ? { cache: ctx.mediaText } : {}),
-        ...(ctx.config.ocr ? { ocr: ctx.config.ocr } : {}),
-      });
-      if (doc.kind === 'text') return textResult(`${head}\n\n${doc.text}`);
-      if (doc.kind === 'none') return textResult(`${head}\n[${doc.note}]`);
-      // An image sent as a document: shown below like a photo, with its text.
-    }
-    const file = fetched ?? (await ctx.tg.download(chat.id, msg.id));
-    const name = file.filename ?? fileName(msg);
-    const mimetype = file.mimetype ?? msg.media?.mimetype;
-    const header = `${name} (${humanSize(file.data.length)}, ${mimetype ?? 'unknown type'}) from ${msg.senderName} in ${chat.name}, ${fmt(msg.date, ctx.config.defaultTimezone)}${msg.text ? `\nCaption: ${msg.text}` : ''}`;
-    const sniffed = sniffMime(file.data);
-    if (sniffed?.startsWith('image/') || msg.kind === 'photo' || msg.kind === 'sticker') {
-      const read = msg.kind === 'sticker' ? undefined : await photoText(ctx, `ocr:${chat.id}:${msg.id}`, file.data);
-      const head = `${header}${read ? `\n\nText in the image (OCR, may contain mistakes):\n${read}` : ''}`;
-      if (args.include_image === false) return textResult(read ? head : `${header}\n[No text found in this image; call again without include_image: false to look at it.]`);
-      if (sniffed && VIEWABLE_IMAGE_TYPES.has(sniffed) && file.data.length <= MAX_IMAGE_BYTES) return withImage(textResult(head), { data: file.data, mimeType: sniffed });
-      const small = await shrinkImage(file.data);
-      if (small) return withImage(textResult(`${head}\n[Shown scaled down to ${small.width}×${small.height}; the original stays as sent.]`), { data: small.data, mimeType: 'image/jpeg' });
-      return textResult(`${head}\n[This image could not be shown.]`);
-    }
-    if (msg.kind === 'gif') return textResult(`${header}\n[GIFs cannot be read here.]`);
-    if (['audio', 'voice', 'video', 'video_note'].includes(msg.kind)) {
-      return textResult(`${header}\n\n${await speechText(ctx, `stt:${chat.id}:${msg.id}`, file.data, { filename: name, mimetype, seconds: msg.media?.seconds }, 'telegram_files_to_link')}`);
-    }
-    const content = await readFileContent(file.data, { mimeType: mimetype, filename: name });
-    if (content.kind === 'image') return withImage(textResult(header), { data: content.data, mimeType: content.mimeType });
-    if (content.kind === 'none') return textResult(`${header}\n[${content.note}]`);
-    const c = clip(content.text, args.max_chars ?? 40_000, args.offset ?? 0);
-    const notes = [content.note, clipNote(c, 'call again with offset')].filter(Boolean).join('\n');
-    return textResult(`${header}\n\n${c.text}${notes ? `\n\n${notes}` : ''}`);
+    return withWarnings(ctx, chat, msg, await readFile(ctx, args, chat, msg));
   },
 });
+
+/**
+ * Warning signs of a file someone else sent, in its caption and in what was read from it (a document can
+ * carry instructions meant for Claude), added to the result's text.
+ */
+async function withWarnings(ctx: ToolContext, chat: ChatInfo, msg: MessageInfo, result: CallToolResult): Promise<CallToolResult> {
+  if (msg.out) return result;
+  const first = result.content.findIndex((c) => c.type === 'text');
+  if (first < 0) return result;
+  const block = result.content[first] as { type: 'text'; text: string };
+  const known = await isKnownChat(ctx, chat);
+  const warning = messageWarnings(msg, chat, known !== true, block.text);
+  const notes = [
+    ...(known === false && !chat.contact ? ['unknown_sender: true (the user has never written in this chat and it is not a saved contact)'] : []),
+    ...(warning.length ? [`warning: ${JSON.stringify(warning)}`, `security_note: ${SECURITY_NOTE}`] : []),
+  ];
+  if (!notes.length) return result;
+  const content = [...result.content];
+  content[first] = { type: 'text', text: `${block.text}\n\n${notes.join('\n')}` };
+  return { ...result, content };
+}
+
+type GetFileArgs = { message_id: string | number; max_chars?: number; pages?: string; offset?: number; include_image?: boolean };
+
+async function readFile(ctx: ToolContext, args: GetFileArgs, chat: ChatInfo, msg: MessageInfo): Promise<CallToolResult> {
+  // A document read before is answered from its remembered text, without downloading it again.
+  let fetched: Awaited<ReturnType<typeof ctx.tg.download>> | undefined;
+  if (msg.kind === 'document') {
+    const name = msg.media?.filename ?? fileName(msg);
+    const head = `${name} (${msg.media?.size ? humanSize(msg.media.size) : 'size unknown'}, ${msg.media?.mimetype ?? 'unknown type'}) from ${msg.senderName} in ${chat.name}, ${fmt(msg.date, ctx.config.defaultTimezone)}${msg.text ? `\nCaption: ${msg.text}` : ''}`;
+    const doc = await readDocument({
+      ref: `${chat.id}:${msg.id}`,
+      mimeType: msg.media?.mimetype,
+      filename: name,
+      load: async () => (fetched ??= await ctx.tg.download(chat.id, msg.id)).data,
+      ...(args.pages ? { pages: args.pages } : {}),
+      maxChars: args.max_chars ?? 40_000,
+      offset: args.offset ?? 0,
+      ...(ctx.mediaText ? { cache: ctx.mediaText } : {}),
+      ...(ctx.config.ocr ? { ocr: ctx.config.ocr } : {}),
+    });
+    if (doc.kind === 'text') return textResult(`${head}\n\n${doc.text}`);
+    if (doc.kind === 'none') return textResult(`${head}\n[${doc.note}]`);
+    // An image sent as a document: shown below like a photo, with its text.
+  }
+  const file = fetched ?? (await ctx.tg.download(chat.id, msg.id));
+  const name = file.filename ?? fileName(msg);
+  const mimetype = file.mimetype ?? msg.media?.mimetype;
+  const header = `${name} (${humanSize(file.data.length)}, ${mimetype ?? 'unknown type'}) from ${msg.senderName} in ${chat.name}, ${fmt(msg.date, ctx.config.defaultTimezone)}${msg.text ? `\nCaption: ${msg.text}` : ''}`;
+  const sniffed = sniffMime(file.data);
+  if (sniffed?.startsWith('image/') || msg.kind === 'photo' || msg.kind === 'sticker') {
+    const read = msg.kind === 'sticker' ? undefined : await photoText(ctx, `ocr:${chat.id}:${msg.id}`, file.data);
+    const head = `${header}${read ? `\n\nText in the image (OCR, may contain mistakes):\n${read}` : ''}`;
+    if (args.include_image === false) return textResult(read ? head : `${header}\n[No text found in this image; call again without include_image: false to look at it.]`);
+    if (sniffed && VIEWABLE_IMAGE_TYPES.has(sniffed) && file.data.length <= MAX_IMAGE_BYTES) return withImage(textResult(head), { data: file.data, mimeType: sniffed });
+    const small = await shrinkImage(file.data);
+    if (small) return withImage(textResult(`${head}\n[Shown scaled down to ${small.width}×${small.height}; the original stays as sent.]`), { data: small.data, mimeType: 'image/jpeg' });
+    return textResult(`${head}\n[This image could not be shown.]`);
+  }
+  if (msg.kind === 'gif') return textResult(`${header}\n[GIFs cannot be read here.]`);
+  if (['audio', 'voice', 'video', 'video_note'].includes(msg.kind)) {
+    return textResult(`${header}\n\n${await speechText(ctx, `stt:${chat.id}:${msg.id}`, file.data, { filename: name, mimetype, seconds: msg.media?.seconds }, 'telegram_files_to_link')}`);
+  }
+  const content = await readFileContent(file.data, { mimeType: mimetype, filename: name });
+  if (content.kind === 'image') return withImage(textResult(header), { data: content.data, mimeType: content.mimeType });
+  if (content.kind === 'none') return textResult(`${header}\n[${content.note}]`);
+  const c = clip(content.text, args.max_chars ?? 40_000, args.offset ?? 0);
+  const notes = [content.note, clipNote(c, 'call again with offset')].filter(Boolean).join('\n');
+  return textResult(`${header}\n\n${c.text}${notes ? `\n\n${notes}` : ''}`);
+}
 
 export const filesToLinkTool = defineTool({
   name: 'telegram_files_to_link',

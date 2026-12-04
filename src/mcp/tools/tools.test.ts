@@ -37,7 +37,10 @@ function seeded() {
   tg.add(GROUP, { id: 10, senderName: 'Alice Martin', text: 'Nouveau T2 rue Oberkampf, 1100€' });
   tg.add(GROUP, { id: 11, senderName: 'Bob', kind: 'document', media: { filename: 'dossier-location.pdf', mimetype: 'application/pdf', size: 5000 } });
   tg.add(GROUP, { id: 12, senderName: 'Alice Martin', kind: 'photo', text: 'le salon', media: { mimetype: 'image/jpeg', size: 400_000 }, replyToId: 10 });
+  tg.add(ALICE, { id: 19, out: true, senderName: 'me', text: 'Salut Alice' });
   tg.add(ALICE, { id: 20, senderName: 'Alice Martin', text: 'Tu as visité ?' });
+  // The user has used the bot before: sends to it are not held for approval.
+  tg.add(BOT, { id: 30, out: true, senderName: 'me', text: '/start' });
   return ctx;
 }
 

@@ -368,6 +368,7 @@ export class TelegramService implements TelegramPort {
       kind: kindOf(e),
       username: (e as { username?: string }).username ?? undefined,
       phone: e instanceof Api.User && e.phone ? `+${e.phone}` : undefined,
+      contact: (e instanceof Api.User && e.contact) || undefined,
       unread: d.unreadCount,
       mentions: d.unreadMentionsCount || undefined,
       archived: d.archived,
@@ -375,6 +376,7 @@ export class TelegramService implements TelegramPort {
       muted: muteUntil > Date.now() / 1000 || undefined,
       lastDate: d.date || undefined,
       lastPreview: d.message ? this.preview(d.message) : undefined,
+      lastOut: d.message ? Boolean(d.message.out) : undefined,
       members: num((e as { participantsCount?: number }).participantsCount),
     };
   }
@@ -419,7 +421,7 @@ export class TelegramService implements TelegramPort {
         const id = (await c.getPeerId(e)).toString();
         const name = personName(e);
         this.names.set(id, name);
-        return { id, name, kind: kindOf(e), username, unread: 0, archived: false, pinned: false };
+        return { id, name, kind: kindOf(e), username, ...(e instanceof Api.User && e.contact ? { contact: true } : {}), unread: 0, archived: false, pinned: false };
       } catch (err) {
         if (/USERNAME_NOT_OCCUPIED|USERNAME_INVALID|No user has/.test(String((err as { errorMessage?: string })?.errorMessage ?? err))) return undefined;
         throw err;
@@ -485,6 +487,11 @@ export class TelegramService implements TelegramPort {
     const buttons =
       markup instanceof Api.ReplyInlineMarkup || markup instanceof Api.ReplyKeyboardMarkup ? markup.rows.map((r) => r.buttons.map((b) => (b as { text: string }).text)) : undefined;
     const fwd = msg.fwdFrom;
+    // Text links show one thing and lead elsewhere: kept for the warning signs (security/signals.ts).
+    const links = (msg.entities ?? [])
+      .filter((en): en is Api.MessageEntityTextUrl => en instanceof Api.MessageEntityTextUrl)
+      .slice(0, 20)
+      .map((en) => ({ url: en.url, text: (msg.message ?? '').slice(en.offset, en.offset + en.length) }));
     return {
       ...base,
       kind,
@@ -493,6 +500,7 @@ export class TelegramService implements TelegramPort {
       forwardedFrom: fwd ? (fwd.fromName ?? (fwd.fromId ? this.names.get(String(num((fwd.fromId as { userId?: unknown; channelId?: unknown }).userId ?? (fwd.fromId as { channelId?: unknown }).channelId))) ?? 'someone' : 'someone')) : undefined,
       edited: Boolean(msg.editDate && !msg.editHide) || undefined,
       buttons: buttons?.length ? buttons : undefined,
+      links: links.length ? links : undefined,
       views: msg.views ?? undefined,
     };
   }
@@ -537,6 +545,16 @@ export class TelegramService implements TelegramPort {
         list = await c.getMessages(undefined, params);
       }
       return list.filter((m) => opts.since === undefined || m.date >= opts.since).map((m) => this.toMessage(m, opts.chatId ?? m.chatId?.toString() ?? ''));
+    });
+  }
+
+  async wroteIn(chatId: string): Promise<boolean> {
+    return this.call(async (c) => {
+      const peer = await this.peer(c, chatId);
+      const r = await c.invoke(
+        new Api.messages.Search({ peer, q: '', fromId: new Api.InputPeerSelf(), filter: new Api.InputMessagesFilterEmpty(), minDate: 0, maxDate: 0, offsetId: 0, addOffset: 0, limit: 1, maxId: 0, minId: 0, hash: bigInt.zero }),
+      );
+      return !(r instanceof Api.messages.MessagesNotModified) && r.messages.length > 0;
     });
   }
 

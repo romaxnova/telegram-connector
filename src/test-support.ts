@@ -7,6 +7,8 @@ import { silentLogger } from './log.js';
 import type { ToolContext, ToolDefinition } from './mcp/registry.js';
 import { runTool } from './mcp/server.js';
 import { UploadStore } from './uploads.js';
+import { openDatabase } from './db.js';
+import { ApprovalStore } from './security/approvals.js';
 import type { ChatInfo, HistoryOptions, LinkState, MessageInfo, OutgoingFile, SearchOptions, TelegramPort } from './telegram/types.js';
 
 export const TEST_KEY = Buffer.alloc(32, 7);
@@ -78,6 +80,9 @@ export class FakeTelegram implements TelegramPort {
       .sort((a, b) => b.date - a.date)
       .slice(0, o.limit);
   }
+  async wroteIn(chatId: string): Promise<boolean> {
+    return (this.history_.get(chatId) ?? []).some((m) => m.out);
+  }
   async messages(chatId: string, ids: number[]): Promise<MessageInfo[]> {
     return (this.history_.get(chatId) ?? []).filter((m) => ids.includes(m.id));
   }
@@ -122,7 +127,9 @@ export class FakeTelegram implements TelegramPort {
 }
 
 export function testContext(overrides: Partial<ToolContext> = {}): ToolContext & { tg: FakeTelegram } {
-  return { config: testConfig(), log: silentLogger, uploads: new UploadStore(), tg: new FakeTelegram(), ...overrides } as ToolContext & { tg: FakeTelegram };
+  return { config: testConfig(), log: silentLogger, uploads: new UploadStore(), tg: new FakeTelegram(), approvals: new ApprovalStore(openDatabase(':memory:'), [TEST_KEY]), ...overrides } as ToolContext & {
+    tg: FakeTelegram;
+  };
 }
 
 /** Runs a tool as the MCP server would, and returns its text. */

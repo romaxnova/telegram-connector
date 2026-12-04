@@ -2,7 +2,8 @@
  * Browser routes: the landing page, owner sign-in (ADMIN_PASSWORD), the
  * consent screen for Claude, and the admin page where Telegram is logged in
  * (API keys, phone number, code, cloud password) and out, and Claude's access
- * is reviewed.
+ * is reviewed; and the approval page, where the owner sends or refuses a first
+ * message to a new recipient that Claude asked for (security/approvals.ts).
  */
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -16,6 +17,9 @@ import type { Logger } from '../log.js';
 import type { LinkState } from '../telegram/types.js';
 import { esc, fmtTime, page } from './html.js';
 import { memoryReport } from '../memory.js';
+import type { ToolContext, ToolDefinition } from '../mcp/registry.js';
+import { runApproved, type ApprovalStore, type PendingAction } from '../security/approvals.js';
+import { localTime } from '../schedule/scheduled.js';
 
 /** What the admin page drives on the Telegram connection. */
 export interface LoginControl {
@@ -36,6 +40,8 @@ export interface WebDeps {
   provider: ConnectorOAuthProvider;
   log: Logger;
   tg: LoginControl;
+  /** Held first messages to new recipients, and what runs one once the owner taps Send. */
+  approvals?: { store: ApprovalStore; ctx: ToolContext; tools: ToolDefinition[] };
 }
 
 /** Who approved Claude: there is one owner, signed in with the admin password. */
@@ -99,7 +105,7 @@ export function createWebRouter(d: WebDeps): Router {
     res.send(
       page({
         title: 'Privacy',
-        body: `<p>This server belongs to one person and serves only them. It is logged in to their Telegram account like another Telegram app. It stores only that login session, encrypted; messages and files stay on Telegram and are fetched when asked for. It talks to Telegram, to the AI assistant its owner connected, and to the owner's own other connectors when asked to move a file; to nothing else. Files staged for sending are kept encrypted for 24 hours at most. Logging out from the admin page (or from Telegram → Settings → Devices) ends the session.</p>`,
+        body: `<p>This server belongs to one person and serves only them. It is logged in to their Telegram account like another Telegram app. It stores only that login session, encrypted; messages and files stay on Telegram and are fetched when asked for. It talks to Telegram, to the AI assistant its owner connected, and to the owner's own other connectors when asked to move a file; to nothing else. Files staged for sending, and first messages waiting for the owner's approval, are kept encrypted for 24 hours at most. Logging out from the admin page (or from Telegram → Settings → Devices) ends the session.</p>`,
       }),
     );
   });
@@ -146,7 +152,7 @@ export function createWebRouter(d: WebDeps): Router {
         title: 'Telegram connector',
         signedInAs: OWNER,
         ...(s.state === 'connecting' ? { refreshSeconds: 4 } : {}),
-        body: `${storageBanner()}${flash(str(req.query['done']))}${telegramCard(s)}${claudeCard()}${botsCard()}${bridgeCard()}${serverCard()}`,
+        body: `${storageBanner()}${flash(str(req.query['done']))}${telegramCard(s)}${claudeCard()}${approvalsCard()}${botsCard()}${bridgeCard()}${serverCard()}`,
       }),
     );
   });
@@ -179,6 +185,78 @@ export function createWebRouter(d: WebDeps): Router {
     if (family) d.store.revokeFamily(family);
     res.redirect(303, '/admin?done=revoked');
   });
+
+  // ---- First messages to new recipients: the owner sends or refuses what Claude asked for ----
+  // The link Claude passes on carries a one-time token (/approve/:token); the admin page links by id. Both
+  // need the owner's password session, so neither is enough on its own to send anything.
+  const approvals = d.approvals;
+  if (approvals) {
+    const tz = d.config.defaultTimezone;
+    const findByToken = (req: Request) => approvals.store.byToken(str(req.params['token']));
+    const findById = (req: Request) => approvals.store.get(str(req.params['id']));
+    const show = (find: (req: Request) => PendingAction | undefined) => (req: Request, res: Response) => {
+      const action = find(req);
+      const closed = closedMessage(action);
+      if (closed) return res.status(action ? 410 : 404).send(page({ title: 'Approval', signedInAs: OWNER, body: `<div class="alert">${esc(closed)}</div><p><a href="/admin">Back to admin</a></p>` }));
+      res.send(page({ title: 'Approve a first message', signedInAs: OWNER, body: approvalBody(action!, req.originalUrl.split('?')[0]!) }));
+    };
+    const decide = (find: (req: Request) => PendingAction | undefined) => async (req: Request, res: Response) => {
+      const action = find(req);
+      const decision = str(req.body?.decision);
+      const closed = closedMessage(action);
+      const done = (title: string, body: string, status = 200) => res.status(status).send(page({ title, signedInAs: OWNER, body: `${body}<p><a href="/admin">Back to admin</a></p>` }));
+      if (closed) return done('Approval', `<div class="alert">${esc(closed)}</div>`, action ? 410 : 404);
+      if (decision !== 'send' && decision !== 'refuse') return done('Approval', '<div class="alert error">Choose Send or Refuse.</div>', 400);
+      if (!approvals.store.decide(action!.id, decision === 'send' ? 'approved' : 'refused')) {
+        return done('Approval', `<div class="alert">${esc(closedMessage(approvals.store.get(action!.id)) ?? 'This request was already decided.')}</div>`, 410);
+      }
+      d.log.info('approval decided', { tool: action!.tool, decision });
+      const to = action!.summary.recipient.name;
+      if (decision === 'refuse') return done('Refused', `<div class="alert">Refused: nothing was sent to ${esc(to)}.</div>`);
+      const result = await runApproved(approvals.ctx, approvals.tools, action!);
+      const text = result.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n').trim();
+      if (result.isError) return done('Not sent', `<div class="alert error">It could not be sent to ${esc(to)}: ${esc(text.slice(0, 600))}</div>`, 502);
+      if (action!.tool === 'telegram_schedule_send') return done('Scheduled', `<div class="alert">Scheduled: it goes to ${esc(to)} on ${esc(action!.summary.sendAt ?? '')}.</div>`);
+      if (action!.tool === 'telegram_bot') return done('Sent', `<div class="alert">Sent to ${esc(to)}.</div><div class="card"><pre style="white-space:pre-wrap">${esc(text.slice(0, 4000))}</pre></div>`);
+      return done('Sent', `<div class="alert">Sent to ${esc(to)}.</div>`);
+    };
+    r.get('/approve/:token', limiter, requireOwner, show(findByToken));
+    r.post('/approve/:token', limiter, requireOwner, form, decide(findByToken));
+    r.get('/admin/approvals/:id', limiter, requireOwner, show(findById));
+    r.post('/admin/approvals/:id', limiter, requireOwner, form, decide(findById));
+    r.post('/admin/recipients/remove', limiter, requireOwner, form, (req, res) => {
+      approvals.store.forget(str(req.body?.chat));
+      res.redirect(303, '/admin?done=forgotten');
+    });
+
+    /** Why an action can no longer be decided, or undefined while it waits. */
+    function closedMessage(a: PendingAction | undefined): string | undefined {
+      if (!a) return 'This approval link has expired or is not valid. Nothing was sent.';
+      if (a.status === 'approved') return 'This request was already approved and sent: a link works once.';
+      if (a.status === 'failed') return 'This request was already approved, and could not be sent: a link works once. Ask Claude again.';
+      if (a.status === 'refused') return 'This request was refused: nothing was sent.';
+      if (approvals!.store.expired(a)) return 'This request has expired: nothing was sent. Ask Claude again if it should still go out.';
+      return undefined;
+    }
+
+    function approvalBody(a: PendingAction, action: string): string {
+      const s = a.summary;
+      const rc = s.recipient;
+      const handle = [rc.username ? `@${rc.username}` : undefined, rc.phone, `chat_id ${rc.id}`].filter(Boolean).join(' · ');
+      const rows = [
+        ...(s.account ? [['From', esc(s.account)]] : []),
+        ['To', `<strong>${esc(rc.name)}</strong> (${esc(rc.kind)})<br><span class="muted">${esc(handle)}</span>`],
+        ['When', s.sendAt ? esc(s.sendAt) : 'Now, when you tap Send'],
+      ];
+      return `<div class="alert warn">Claude asks to write to a chat your account has never written in. Check that this is what you asked for: a message in a chat may have tried to make Claude send it.</div>
+<div class="card"><h2>${esc(s.action)}</h2><table>${rows.map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`).join('')}</table>
+${s.text ? `<p><strong>${s.files?.length ? 'Caption' : 'Text'}</strong></p><pre style="white-space:pre-wrap">${esc(s.text)}</pre>` : ''}
+${s.files?.length ? `<p><strong>Files</strong></p><ul>${s.files.map((f) => `<li>${esc(f.name)}, ${esc(f.size)}</li>`).join('')}</ul>` : ''}
+${s.details?.length ? `<ul class="muted">${s.details.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+<p class="muted">This request expires ${esc(localTime(a.expiresAt, tz))}.</p>
+<form method="post" action="${esc(action)}" class="row"><button class="primary" type="submit" name="decision" value="send">Send</button><button class="danger" type="submit" name="decision" value="refuse">Refuse</button></form></div>`;
+    }
+  }
 
   // ---- Consent for Claude (OAuth) ----
   r.get('/consent', limiter, requireOwner, async (req, res) => {
@@ -215,6 +293,7 @@ ${loopback ? '<div class="alert warn">The redirect goes to a program on this com
   function flash(done: string): string {
     if (done === 'loggedout') return '<div class="alert">Telegram is logged out: this connector no longer appears in Telegram → Settings → Devices.</div>';
     if (done === 'revoked') return '<div class="alert">Access revoked: that client must connect again.</div>';
+    if (done === 'forgotten') return '<div class="alert">Removed: a first message to that chat needs your approval again, unless your account has written there.</div>';
     if (done.startsWith('error:')) return `<div class="alert error">${esc(done.slice(6, 400))}</div>`;
     return '';
   }
@@ -259,6 +338,29 @@ ${logoutForm()}</div>`;
 
   function logoutForm(): string {
     return `<form method="post" action="/admin/logout-telegram" class="row"><label><input type="checkbox" name="confirm" value="yes"> End the Telegram session</label><button class="danger" type="submit">Log out of Telegram</button></form>`;
+  }
+
+  function approvalsCard(): string {
+    if (!d.config.newRecipientApproval) {
+      return '<div class="card"><h2>First messages to new recipients</h2><p class="muted">Off: Claude sends to any chat without asking here. Set <code>NEW_RECIPIENT_APPROVAL=on</code> (or remove it) in the server variables to hold them for your approval.</p></div>';
+    }
+    if (!d.approvals) return '';
+    const tz = d.config.defaultTimezone;
+    const pending = d.approvals.store.listPending();
+    const approved = d.approvals.store.listApproved();
+    const pendingRows = pending
+      .map((a) => `<tr><td>${esc(a.summary.action)}</td><td>${esc(a.summary.recipient.name)}</td><td>${esc(localTime(a.createdAt, tz))}</td><td><a class="btn" href="/admin/approvals/${esc(a.id)}">Open</a></td></tr>`)
+      .join('');
+    const approvedRows = approved
+      .map(
+        (c) =>
+          `<tr><td>${esc(c.name ?? c.chatId)}</td><td>${esc(localTime(c.approvedAt, tz))}</td><td><form method="post" action="/admin/recipients/remove" class="inline"><input type="hidden" name="chat" value="${esc(c.chatId)}"><button class="danger" type="submit">Remove</button></form></td></tr>`,
+      )
+      .join('');
+    return `<div class="card"><h2>First messages to new recipients</h2><p>When Claude writes to a chat your account has never written in (a person, group or bot), nothing is sent: Claude gives you a link, and only your tap on Send there sends it.</p>
+${pending.length ? `<table><tr><th>Waiting</th><th>To</th><th>Asked</th><th></th></tr>${pendingRows}</table>` : '<p class="muted">Nothing is waiting for your approval.</p>'}
+${approved.length ? `<h2>Approved recipients</h2><table><tr><th>Chat</th><th>Approved</th><th></th></tr>${approvedRows}</table>` : ''}
+<p class="muted">Set <code>NEW_RECIPIENT_APPROVAL=off</code> in the server variables to turn this off.</p></div>`;
   }
 
   function botsCard(): string {
