@@ -17,9 +17,12 @@ import { Logger, LogLevel } from 'telegram/extensions/Logger.js';
 import bigInt from 'big-integer';
 import type { Logger as AppLogger } from '../log.js';
 import type { SecretStore } from './secrets.js';
-import type { ChatInfo, ChatKind, FileFilter, HistoryOptions, LinkState, MessageInfo, MessageKind, OutgoingFile, SearchOptions, TelegramPort } from './types.js';
+import type { ChatInfo, ChatKind, FileFilter, HistoryOptions, LinkState, MessageInfo, MessageKind, OutgoingFile, PhoneLookup, SearchOptions, TelegramPort, UsernameLookup } from './types.js';
+import { floodSeconds, lookupPhone, lookupUsername, type LookupApi } from './lookup.js';
 
 const DIALOG_CACHE_MS = 60_000;
+/** FLOOD_WAITs up to this many seconds are waited out by GramJS and the request repeated (not for lookups). */
+const FLOOD_SLEEP_S = 30;
 const SESSION = 'session';
 const API_ID = 'api_id';
 const API_HASH = 'api_hash';
@@ -43,8 +46,9 @@ export class TelegramError extends Error {
 /** Telegram's error codes in words. */
 export function explain(err: unknown): string {
   const code = (err as { errorMessage?: string })?.errorMessage ?? (err instanceof Error ? err.message : String(err));
-  const wait = /FLOOD_WAIT_(\d+)|A wait of (\d+) seconds/.exec(code);
-  if (wait) return `Telegram asks to wait ${wait[1] ?? wait[2]} seconds before trying again (too many requests).`;
+  // GramJS's FloodWaitError says only "FLOOD" in errorMessage: the seconds are on the error itself.
+  const wait = floodSeconds(err);
+  if (wait !== undefined) return `Telegram asks to wait ${wait} seconds before trying again (too many requests).`;
   const known: Record<string, string> = {
     PHONE_NUMBER_INVALID: 'Telegram does not know this phone number. Enter it with its country code, e.g. +33 6 12 34 56 78.',
     PHONE_NUMBER_BANNED: 'Telegram has banned this phone number.',
@@ -193,7 +197,7 @@ export class TelegramService implements TelegramPort {
     return new TelegramClient(new StringSession(session), keys.apiId, keys.apiHash, {
       connectionRetries: 10,
       autoReconnect: true,
-      floodSleepThreshold: 30,
+      floodSleepThreshold: FLOOD_SLEEP_S,
       deviceModel: 'Claude connector',
       systemVersion: 'Linux',
       appVersion: '1.0',
@@ -351,6 +355,39 @@ export class TelegramService implements TelegramPort {
       }
       throw new TelegramError(explain(err));
     }
+  }
+
+  // ---- lookups ----
+
+  /** Lookups running now: while there is one, GramJS does not wait out FLOOD_WAIT (it is the client's setting, not a request's). */
+  private impatient = 0;
+
+  /** Runs Telegram requests that fail at once on FLOOD_WAIT instead of waiting and repeating themselves. */
+  private async withoutFloodSleep<T>(c: TelegramClient, fn: () => Promise<T>): Promise<T> {
+    if (this.impatient++ === 0) c.floodSleepThreshold = 0;
+    try {
+      return await fn();
+    } finally {
+      if (--this.impatient === 0) c.floodSleepThreshold = FLOOD_SLEEP_S;
+    }
+  }
+
+  private lookupApi(c: TelegramClient): LookupApi {
+    return {
+      invoke: (request) => this.withoutFloodSleep(c, () => c.invoke(request)),
+      downloadProfilePhoto: (entity, params) => this.withoutFloodSleep(c, () => c.downloadProfilePhoto(entity, params)),
+      downloadMedia: (media, params) => this.withoutFloodSleep(c, () => c.downloadMedia(media, params)),
+    };
+  }
+
+  async lookupPhone(phone: string): Promise<PhoneLookup> {
+    const r = await this.call((c) => lookupPhone(this.lookupApi(c), phone));
+    if (r.found && r.cleanupFailed) this.log.warn('telegram lookup: the temporary contact could not be removed', { error: r.cleanupFailed });
+    return r;
+  }
+
+  async lookupUsername(username: string): Promise<UsernameLookup> {
+    return this.call((c) => lookupUsername(this.lookupApi(c), username));
   }
 
   // ---- reading ----

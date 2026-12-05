@@ -8,7 +8,7 @@ import { MediaTextCache } from '../../media/media-text.js';
 import { ScheduledStore } from '../../schedule/scheduled.js';
 import { cancelScheduledTool, listScheduledTool, scheduleSendTool } from './schedule.js';
 import { openDatabase } from '../../db.js';
-import { makePdf } from '../../test-fixtures.js';
+import { makePdf, makePng } from '../../test-fixtures.js';
 import { listChatsTool, readChatTool, searchTool, markReadTool, statusTool, groupInfoTool } from './chats.js';
 import { filesToLinkTool, getFileTool, listFilesTool } from './files.js';
 import { botTool, createUploadLinkTool, editMessageTool, reactTool, sendFileTool, sendMessageTool, sendVoiceTool } from './send.js';
@@ -19,6 +19,11 @@ import { toneMp3 } from '../../test-fixtures.js';
 import { UploadStore } from '../../uploads.js';
 import { uploadRouter } from '../../web/upload.js';
 import { silentLogger } from '../../log.js';
+import { lookupPhoneTool, lookupUsernameTool, usernameOf } from './lookup.js';
+import { LookupLimits } from '../../security/lookup-limits.js';
+import { STAFF_WARNING } from '../../security/warnings.js';
+import { serverInstructions } from '../server.js';
+import { TelegramError } from '../../telegram/client.js';
 
 const GROUP = '-1001111111111';
 const ALICE = '222222';
@@ -297,4 +302,190 @@ test('schedule: a message for later is queued with its recipient and local time,
   assert.equal(JSON.parse((await call(listScheduledTool, {}, ctx)).text).count, 1);
   assert.equal((await call(cancelScheduledTool, { id: ok.id }, ctx)).isError, false);
   assert.equal(JSON.parse((await call(listScheduledTool, {}, ctx)).text).count, 0);
+});
+
+/** A context whose lookup allowance runs on a clock the test moves. */
+function lookupContext(daily: { phone: number; username: number } = { phone: 20, username: 50 }) {
+  const ctx = seeded();
+  const clock = { now: Date.UTC(2026, 11, 5, 15, 0) };
+  ctx.lookups = new LookupLimits(openDatabase(':memory:'), { daily, timeZone: 'Europe/Paris' }, () => clock.now);
+  return { ctx, clock, lookups: ctx.lookups };
+}
+
+function json(r: { text: string }): Record<string, any> {
+  return JSON.parse(r.text.split('\n[image]')[0]!) as Record<string, any>;
+}
+
+test('lookup phone: names, bio, last seen, photo and badges as the person shows them; nothing sent', async () => {
+  const { ctx } = lookupContext();
+  ctx.tg.phoneResults.set('+33622334455', {
+    found: true,
+    via: 'contact_import',
+    profile: {
+      id: '5550001',
+      kind: 'user',
+      firstName: 'Camille',
+      lastName: 'Martin',
+      usernames: ['camille_m', 'camille_archi'],
+      about: 'Architecte DPLG · Paris 11e',
+      lastSeen: { state: 'offline', at: 1_764_939_600 },
+      photo: { data: makePng(16, 16), mimeType: 'image/jpeg' },
+      premium: true,
+      verified: true,
+      birthday: { day: 14, month: 7 },
+      commonChats: 2,
+      mutualContact: true,
+    },
+  });
+  const r = await call(lookupPhoneTool, { phone: '+33 6.22.33-44-55' }, ctx);
+  assert.equal(r.isError, false, r.text);
+  const j = json(r);
+  assert.equal(j.phone, '+33622334455');
+  assert.equal(j.found, true);
+  assert.match(j.found_by, /contact import, removed again at once/);
+  assert.equal(j.user_id, '5550001');
+  assert.equal(j.name, 'Camille Martin');
+  assert.equal(j.username, '@camille_m');
+  assert.deepEqual(j.other_usernames, ['@camille_archi']);
+  assert.equal(j.bio, 'Architecte DPLG · Paris 11e');
+  assert.equal(j.last_seen, '2025-12-05 14:00');
+  assert.equal(j.photo, 'shown below');
+  assert.deepEqual(j.badges, ['verified', 'premium']);
+  assert.equal(j.birthday, '07-14');
+  assert.equal(j.groups_in_common, 2);
+  assert.match(j.has_your_number, /^yes/);
+  assert.equal(j.lookups_left_today, 19);
+  assert.equal(j.warning, undefined);
+  assert.equal(j.cleanup_failed, undefined);
+  const image = r.result.content.find((c) => c.type === 'image') as { mimeType: string } | undefined;
+  assert.equal(image?.mimeType, 'image/jpeg');
+  assert.deepEqual(ctx.tg.lookedUp, ['+33622334455']);
+  assert.equal(ctx.tg.sent.length + ctx.tg.read.length + ctx.tg.reactions.length + ctx.tg.pressed.length, 0, 'nothing sent or marked read');
+});
+
+test('lookup phone: not found, Telegram limiting imports, a contact left behind, and accounts with warning signs', async () => {
+  const { ctx, clock } = lookupContext();
+  const nobody = json(await call(lookupPhoneTool, { phone: '+33 7 00 00 00 00' }, ctx));
+  assert.equal(nobody.found, false);
+  assert.match(nobody.note, /either it has none, or its owner lets only their contacts find them by number/);
+
+  clock.now += 5000;
+  ctx.tg.phoneResults.set('+33700000001', { found: false, importLimited: true });
+  const limited = await call(lookupPhoneTool, { phone: '+33700000001' }, ctx);
+  assert.equal(limited.isError, true);
+  assert.match(limited.text, /wait before adding more.*do not retry now/);
+
+  clock.now += 5000;
+  ctx.tg.phoneResults.set('+33700000002', { found: true, via: 'contact_import', cleanupFailed: 'FLOOD_WAIT: Telegram asks to wait 900 seconds', profile: { id: '9', kind: 'user', firstName: 'Léa', usernames: [] } });
+  const left = json(await call(lookupPhoneTool, { phone: '+33700000002' }, ctx));
+  assert.match(left.cleanup_failed, /stays in the user's Telegram contacts under the name "Lookup"/);
+  assert.equal(left.photo, 'none, or hidden by their privacy settings');
+
+  clock.now += 5000;
+  ctx.tg.phoneResults.set('+33700000003', { found: true, via: 'phone_link', profile: { id: '4242', kind: 'user', firstName: 'Telegram', lastName: 'Support', usernames: ['tg_support_desk'], scam: true, lastSeen: { state: 'recently' } } });
+  const fake = json(await call(lookupPhoneTool, { phone: '+33700000003' }, ctx));
+  assert.match(fake.found_by, /nothing was added to the contacts/);
+  assert.deepEqual(fake.warning, ['Telegram marks this account as a scam', STAFF_WARNING]);
+  assert.match(fake.last_seen, /recently/);
+
+  clock.now += 5000;
+  ctx.tg.phoneResults.set('+33700000004', { found: true, via: 'saved_contact', profile: { id: '77', kind: 'user', savedAs: 'Plombier', usernames: [], about: 'Dépannage 7/7' } });
+  const saved = json(await call(lookupPhoneTool, { phone: '+33700000004' }, ctx));
+  assert.equal(saved.name, undefined);
+  assert.equal(saved.saved_in_your_contacts_as, 'Plombier');
+  assert.match(saved.names_note, /name the user saved/);
+});
+
+test('lookup phone: national numbers refused, a FLOOD_WAIT returned with its wait, not connected means not counted', async () => {
+  const { ctx, clock, lookups } = lookupContext();
+  const national = await call(lookupPhoneTool, { phone: '06 12 34 56 78' }, ctx);
+  assert.equal(national.isError, true);
+  assert.match(national.text, /country code/);
+  assert.equal(lookups.used('phone'), 0, 'not counted');
+
+  ctx.tg.state = { state: 'logged_out' };
+  assert.equal((await call(lookupPhoneTool, { phone: '+33612345678' }, ctx)).isError, true);
+  assert.equal(lookups.used('phone'), 0, 'a lookup that never reached Telegram is not counted');
+  ctx.tg.state = { state: 'open', since: Date.now(), me: { name: 'Roman' } };
+
+  // What the client throws on a FLOOD_WAIT (GramJS does not wait it out during lookups).
+  ctx.tg.phoneResults.set('+33612345678', new TelegramError('Telegram asks to wait 3600 seconds before trying again (too many requests).'));
+  const flood = await call(lookupPhoneTool, { phone: '+33612345678' }, ctx);
+  assert.equal(flood.isError, true);
+  assert.match(flood.text, /Telegram asks to wait 3600 seconds \(about 60 minutes\) before more lookups \(FLOOD_WAIT\)\. Tell the user; do not retry before then\./);
+  assert.equal(lookups.used('phone'), 1, 'it reached Telegram: counted');
+  assert.deepEqual(ctx.tg.lookedUp, ['+33612345678'], 'asked once');
+  clock.now += 5000;
+  ctx.tg.phoneResults.set('+33612345678', new TelegramError('Telegram asks to wait 7200 seconds before trying again (too many requests).'));
+  assert.match((await call(lookupPhoneTool, { phone: '+33612345678' }, ctx)).text, /about 2 hours/);
+});
+
+test('lookups: each kind has its own allowance, the 5-second spacing is shared, refusals say when to retry', async () => {
+  const { ctx, clock, lookups } = lookupContext({ phone: 1, username: 2 });
+  assert.equal((await call(lookupPhoneTool, { phone: '+33612345678' }, ctx)).isError, false);
+  clock.now += 1000;
+  const soon = await call(lookupUsernameTool, { username: '@durov' }, ctx);
+  assert.equal(soon.isError, true);
+  assert.match(soon.text, /at least 5 seconds apart, because Telegram restricts and bans accounts that look people up in bulk\. Try again in 4 seconds/);
+  clock.now += 4000;
+  const spent = await call(lookupPhoneTool, { phone: '+33612345679' }, ctx);
+  assert.equal(spent.isError, true);
+  assert.match(spent.text, /The 1 Telegram phone number lookups of today are used up \(TELEGRAM_LOOKUP_DAILY_LIMIT\)\. The allowance renews at midnight Europe\/Paris, 2026-12-06 00:00, in 8 h 0 min/);
+  assert.equal((await call(lookupUsernameTool, { username: 'durov' }, ctx)).isError, false, 'usernames still allowed');
+  clock.now += 5000;
+  assert.equal((await call(lookupUsernameTool, { username: 'https://t.me/durov' }, ctx)).isError, false);
+  clock.now += 5000;
+  assert.match((await call(lookupUsernameTool, { username: 'durov' }, ctx)).text, /The 2 Telegram username lookups of today are used up \(TELEGRAM_USERNAME_LOOKUP_DAILY_LIMIT\)/);
+  assert.deepEqual([lookups.used('phone'), lookups.used('username')], [1, 2]);
+  assert.deepEqual(ctx.tg.lookedUp, ['+33612345678', '@durov', '@durov']);
+});
+
+test('lookup username: people, channels and nothing; only usernames are accepted', async () => {
+  const { ctx, clock } = lookupContext();
+  assert.equal(usernameOf('@Durov'), 'Durov');
+  assert.equal(usernameOf('https://t.me/durov/'), 'durov');
+  assert.equal(usernameOf('telegram.me/durov'), 'durov');
+  assert.equal(usernameOf('+33612345678'), undefined);
+  assert.equal(usernameOf('1abc'), undefined);
+  const bad = await call(lookupUsernameTool, { username: 'not a name' }, ctx);
+  assert.equal(bad.isError, true);
+  assert.match(bad.text, /is not a Telegram username/);
+  assert.deepEqual(ctx.tg.lookedUp, [], 'not sent to Telegram');
+
+  ctx.tg.usernameResults.set('immoparis', { found: true, profile: { id: '-100555', kind: 'channel', title: 'Immo Paris', usernames: ['immoparis'], about: 'Annonces sans agence', members: 1250, verified: true } });
+  const ch = json(await call(lookupUsernameTool, { username: '@immoparis' }, ctx));
+  assert.equal(ch.username, '@immoparis');
+  assert.equal(ch.chat_id, '-100555');
+  assert.equal(ch.kind, 'channel');
+  assert.equal(ch.name, 'Immo Paris');
+  assert.equal(ch.description, 'Annonces sans agence');
+  assert.equal(ch.members, 1250);
+  assert.equal(ch.last_seen, undefined);
+  assert.equal(ch.lookups_left_today, 49);
+
+  clock.now += 5000;
+  const none = json(await call(lookupUsernameTool, { username: 'nobody_here' }, ctx));
+  assert.deepEqual(none, { username: '@nobody_here', found: false, note: 'No account, group or channel uses this username.', lookups_left_today: 48 });
+});
+
+test('lookups: offered unless their daily limit is 0, read-only, and announced in the instructions', () => {
+  const ctx = testContext();
+  const listed = (c: typeof ctx) => Object.keys((createMcpServer(c, allTools) as unknown as { _registeredTools: Record<string, unknown> })._registeredTools);
+  assert.ok(listed(ctx).includes('telegram_lookup_phone'));
+  assert.ok(listed(ctx).includes('telegram_lookup_username'));
+  assert.match(serverInstructions(ctx), /telegram_lookup_phone \(a phone number\) and telegram_lookup_username \(an @username\) show who uses it/);
+  for (const t of [lookupPhoneTool, lookupUsernameTool]) {
+    assert.equal(t.annotations.readOnlyHint, true);
+    assert.equal(t.annotations.destructiveHint, false);
+    assert.match(t.description, /restricts and bans accounts/);
+    assert.match(t.description, /FLOOD_WAIT/);
+  }
+  const noPhone = { ...ctx, config: testConfig({ TELEGRAM_LOOKUP_DAILY_LIMIT: '0' }) };
+  assert.ok(!listed(noPhone).includes('telegram_lookup_phone'));
+  assert.ok(listed(noPhone).includes('telegram_lookup_username'));
+  assert.match(serverInstructions(noPhone), /telegram_lookup_username \(an @username\) shows who uses it/);
+  assert.doesNotMatch(serverInstructions(noPhone), /telegram_lookup_phone/);
+  const none = { ...ctx, config: testConfig({ TELEGRAM_LOOKUP_DAILY_LIMIT: '0', TELEGRAM_USERNAME_LOOKUP_DAILY_LIMIT: '0' }) };
+  assert.ok(!listed(none).some((n) => n.includes('lookup')));
+  assert.doesNotMatch(serverInstructions(none), /lookup/);
 });

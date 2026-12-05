@@ -5,6 +5,7 @@
  */
 import type { ScheduledStore } from './schedule/scheduled.js';
 import type { ApprovalStore } from './security/approvals.js';
+import type { LookupLimits } from './security/lookup-limits.js';
 import type { MediaTextCache } from './media/media-text.js';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -45,6 +46,8 @@ export interface AppDeps {
   scheduled?: ScheduledStore;
   /** First messages to new recipients held for the owner's approval. */
   approvals?: ApprovalStore;
+  /** Daily allowances of lookups; without it, lookups are refused. */
+  lookups?: LookupLimits;
 }
 
 export function createApp(d: AppDeps): Express {
@@ -76,7 +79,7 @@ export function createApp(d: AppDeps): Express {
 
   // ---- MCP endpoint ----
   const uploads = d.uploads ?? new UploadStore();
-  const ctx: ToolContext = { config, log, uploads, tg: d.tg, ...(d.fetchImpl ? { fetchImpl: d.fetchImpl } : {}), ...(d.mediaText ? { mediaText: d.mediaText } : {}), ...(d.scheduled ? { scheduled: d.scheduled } : {}), ...(d.approvals ? { approvals: d.approvals } : {}) };
+  const ctx: ToolContext = { config, log, uploads, tg: d.tg, ...(d.fetchImpl ? { fetchImpl: d.fetchImpl } : {}), ...(d.mediaText ? { mediaText: d.mediaText } : {}), ...(d.scheduled ? { scheduled: d.scheduled } : {}), ...(d.approvals ? { approvals: d.approvals } : {}), ...(d.lookups ? { lookups: d.lookups } : {}) };
   const mcp = express.Router();
   mcp.use(rateLimit({ windowMs: 60 * 1000, limit: 300, standardHeaders: true, legacyHeaders: false }));
   if (config.anthropicIpLock) mcp.use(ipAllowlist(config.anthropicIpRanges, log));

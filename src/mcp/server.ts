@@ -24,9 +24,20 @@ export function serverInstructions(ctx: ToolContext): string {
           'A first message to someone this account never wrote to (a person, group or bot, also a scheduled one or a bot command or button) is held until the user opens the approval link: the tool returns held_for_approval and approve_url. Give the user the link; never retry, rephrase or use another tool to get around the hold.',
         ]
       : []),
+    ...lookupInstructions(ctx),
     "Files with the user's other connectors: Telegram → Drive/Gmail: G-Spot create_upload_link, then telegram_files_to_link, then drive_save or a Gmail attachment with the upload_ids. Telegram → WhatsApp: whatsapp_create_upload_link, telegram_files_to_link, whatsapp_send_file. Drive/Gmail or WhatsApp → Telegram: telegram_create_upload_link, then G-Spot send_to_link or whatsapp_files_to_link with that upload_url, then telegram_send_file with the link_id.",
     'If a tool says Telegram is not logged in, tell the user (telegram_status gives the admin page); do not retry in a loop.',
   ].join(' ');
+}
+
+function lookupInstructions(ctx: ToolContext): string[] {
+  const phone = ctx.config.lookupDailyLimit > 0;
+  const username = ctx.config.usernameLookupDailyLimit > 0;
+  if (!phone && !username) return [];
+  const tools = [phone ? 'telegram_lookup_phone (a phone number)' : '', username ? 'telegram_lookup_username (an @username)' : ''].filter(Boolean).join(' and ');
+  return [
+    `${tools} show${phone && username ? '' : 's'} who uses it and what they show to anyone (names, bio, last seen, photo, badges), without writing to them or keeping anything. Telegram restricts and bans accounts that look people up in bulk, so each kind allows a few lookups a day, 5 seconds apart, and a FLOOD_WAIT is returned with its wait: look up only what the user asks about, one at a time, never a list, and when a lookup is refused, tell the user when it can be tried again.`,
+  ];
 }
 
 export async function runTool(def: ToolDefinition, args: unknown, ctx: ToolContext): Promise<CallToolResult> {

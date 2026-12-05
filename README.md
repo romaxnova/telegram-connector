@@ -13,6 +13,7 @@ You run your own private copy. It logs in to your Telegram account like another 
 - "Save the PDFs from the 'Appartements' channel this week into my Drive."
 - "Send that Drive file to Alice on Telegram."
 - "Ask @PriceBot for the BTC price." (only for bots you allowed)
+- "Who is +33 6 12 34 56 78 on Telegram?"
 
 ## Tools
 
@@ -20,6 +21,7 @@ You run your own private copy. It logs in to your Telegram account like another 
 |---|---|
 | Read | `telegram_status`, `telegram_list_chats`, `telegram_read_chat`, `telegram_search_messages` (one chat or everywhere), `telegram_group_info` |
 | Files | `telegram_list_files`, `telegram_get_file` (PDF/Word/Excel/PowerPoint as text, photos as images), `telegram_files_to_link` (to Drive, Gmail or WhatsApp) |
+| Look up | `telegram_lookup_phone` (one phone number), `telegram_lookup_username` (one @username): who uses it, names, bio, last seen, profile photo, badges; limited per day, see below |
 | Write | `telegram_send_message`, `telegram_send_file`, `telegram_send_voice` (optional), `telegram_react`, `telegram_edit_message`, `telegram_create_upload_link`, `telegram_list_uploads`, `telegram_mark_read`, `telegram_bot`, `telegram_schedule_send`, `telegram_list_scheduled`, `telegram_cancel_scheduled` |
 
 In Claude's connector settings, set `telegram_send_message`, `telegram_send_file` and `telegram_bot` to **Ask**.
@@ -86,6 +88,14 @@ The session shows in Telegram → Settings → Devices as "Claude connector". En
 
 "Send it to Pierre tomorrow at 8:30": `telegram_schedule_send` queues a text message on the server, which sends it itself at that time (read in `DEFAULT_TIMEZONE`), with no chat open and across restarts, up to 90 days ahead. Claude shows the text, recipient and time first, as for any message. `telegram_list_scheduled` shows what waits, `telegram_cancel_scheduled` cancels. If the connection is down at that time the server keeps trying for 6 hours; a message it cannot send is reported in your own chat (Saved Messages). The text is stored encrypted, and erased with everything else when the account is unlinked or logged out.
 
+## Lookups
+
+"Who is +33 6 12 34 56 78?" or "Who is @camille_m?": `telegram_lookup_phone` and `telegram_lookup_username` ask Telegram, through your account, what anyone can see of that person: the names they set, their @usernames, bio, last seen (as far as they show it), profile photo, Telegram's badges (verified, premium, bot, scam, fake), and birthday, groups in common, personal channel and business details when they share them. A username can also be a public group or channel (title, description, subscribers).
+
+- **Nothing sent, nothing kept.** No message, no join. A phone number is first resolved the way a `t.me/+number` link is, which adds nothing. Only if that finds no one is the number added to your contacts under the name "Lookup" and removed again at once (the way Telegram apps match an address book); a number already in your contacts is never touched. If Telegram refuses the removal, the answer says so and the contact stays for you to delete. Only a count of today's lookups is stored.
+- **Privacy settings win.** People who let only their contacts find them by number are not found: the answer says there is no account or it is hidden.
+- **Limited on purpose.** Telegram restricts and bans accounts that look people up in bulk. Phone lookups are limited to `TELEGRAM_LOOKUP_DAILY_LIMIT` a day (default 20, at most 50) and username lookups to `TELEGRAM_USERNAME_LOOKUP_DAILY_LIMIT` (default 50, at most 200), counted from midnight in `DEFAULT_TIMEZONE`; any two lookups are at least 5 seconds apart. `0` removes a tool. A `FLOOD_WAIT` from Telegram is passed on with its wait and never retried, and a refused lookup says when it can be tried again. Claude is told to look up one person at a time, never a list.
+
 ## Documents, voice notes and photos as text
 
 **Documents** (PDF, Word, Excel, PowerPoint, text) are read on the server, no Drive needed: the file is downloaded from the chat into memory, its text extracted and handed to Claude, then dropped. The extracted text is remembered (encrypted), so reading on costs no new download. Long PDFs are read by page number (`pages: "12-14"`): Claude can read the contents page first and go straight to the section it needs, which costs far fewer tokens than reading 55 pages. **Scanned PDFs** (pictures of pages, no text layer) are read by OCR on the server, a few pages per call.
@@ -99,7 +109,7 @@ The session shows in Telegram → Settings → Devices as "Claude connector". En
 ## Privacy and limits
 
 - Only the login session and the API keys are stored, encrypted (AES-256-GCM, key from `TOKEN_ENCRYPTION_KEY`). Messages and files stay on Telegram and are fetched when asked for. Files staged for sending, and messages waiting for your approval, are kept encrypted for 24 hours at most.
-- Using Telegram's API for your own account is allowed. Telegram watches for spam-like behaviour, though, so this is not a tool for mass messaging.
+- Using Telegram's API for your own account is allowed. Telegram watches for spam-like behaviour, though, so this is not a tool for mass messaging, nor for looking people up in bulk (lookups are capped per day, see [Lookups](#lookups)).
 
 ## License
 

@@ -4,6 +4,7 @@
  */
 import type { ScheduledStore } from '../schedule/scheduled.js';
 import type { ApprovalStore } from '../security/approvals.js';
+import type { LookupLimits } from '../security/lookup-limits.js';
 import type { MediaTextCache } from '../media/media-text.js';
 import * as z from 'zod';
 import type { CallToolResult } from '@modelcontextprotocol/server';
@@ -27,6 +28,8 @@ export interface ToolContext {
   scheduled?: ScheduledStore;
   /** Sends held until the owner approves them, and the chats approved so far (security/approvals.ts). */
   approvals?: ApprovalStore;
+  /** Daily allowances and spacing of lookups (telegram_lookup_phone, telegram_lookup_username); without it, lookups are refused. */
+  lookups?: LookupLimits;
   /** Set only while the owner's approval page runs a held call: the id of that pending action, which lets it through the hold. */
   approved?: string;
 }

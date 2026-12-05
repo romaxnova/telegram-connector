@@ -105,6 +105,75 @@ export type LinkState =
   | { state: 'open'; since: number; me: { name: string; username?: string; phone?: string; id?: string } }
   | { state: 'error'; message: string };
 
+/** Last seen, as far as the person shows it. */
+export type LastSeen =
+  | { state: 'online' }
+  /** at: unix seconds. */
+  | { state: 'offline'; at: number }
+  | { state: 'recently' | 'within_week' | 'within_month' | 'long_ago_or_hidden' };
+
+/** What a Telegram account (or a public group or channel found by username) shows to anyone: telegram/lookup.ts. */
+export interface PublicProfile {
+  /** Telegram's marked id (users positive, channels -100…). */
+  id: string;
+  kind: ChatKind;
+  /** The names as the person set them. Absent when Telegram only showed a contact name the user saved. */
+  firstName?: string;
+  lastName?: string;
+  /** Groups and channels. */
+  title?: string;
+  /** Active @usernames, the main one first. */
+  usernames: string[];
+  /** The phone number, when the person lets it be seen ("+…"). */
+  phone?: string;
+  /** The bio (users) or description (groups and channels). */
+  about?: string;
+  bot?: boolean;
+  premium?: boolean;
+  verified?: boolean;
+  /** Marked by Telegram as a scam, or as impersonating someone. */
+  scam?: boolean;
+  fake?: boolean;
+  deleted?: boolean;
+  /** Telegram's own support account. */
+  support?: boolean;
+  /** Why Telegram restricts the account, if it does. */
+  restricted?: string[];
+  lastSeen?: LastSeen;
+  /** The profile photo, small; `public` when it is the public photo shown to those who cannot see the main one. */
+  photo?: { data: Buffer; mimeType: string; public?: boolean };
+  photoError?: string;
+  birthday?: { day: number; month: number; year?: number };
+  commonChats?: number;
+  personalChannel?: { id: string; title: string; username?: string };
+  business?: { address?: string; introTitle?: string; introText?: string; hoursTimezone?: string };
+  /** Members of a group or subscribers of a channel. */
+  members?: number;
+  /** The user has blocked this account. */
+  blockedByMe?: boolean;
+  /** The person has the user's own number in their contacts (Telegram says so for contacts only). */
+  mutualContact?: boolean;
+  /** The name the user saved them under, when they are in the user's contacts. */
+  savedAs?: string;
+  /** Details Telegram did not give (e.g. a FLOOD_WAIT on the second request). */
+  incomplete?: string;
+}
+
+/** The outcome of a phone number lookup. */
+export type PhoneLookup =
+  | {
+      found: true;
+      profile: PublicProfile;
+      /** phone_link: resolved like a t.me/+number link; contact_import: added as a contact and removed at once; saved_contact: already in the user's contacts. */
+      via: 'phone_link' | 'contact_import' | 'saved_contact';
+      /** Set when the temporary contact could not be removed: what Telegram said. */
+      cleanupFailed?: string;
+    }
+  /** importLimited: Telegram put the number in retry_contacts (too many contacts added recently). */
+  | { found: false; importLimited?: boolean };
+
+export type UsernameLookup = { found: true; profile: PublicProfile } | { found: false };
+
 /** What tools need from the Telegram connection. */
 export interface TelegramPort {
   status(): LinkState;
@@ -132,4 +201,8 @@ export interface TelegramPort {
   press(chatId: string, messageId: number, button: { text?: string; row?: number; column?: number }): Promise<string | undefined>;
   /** Members of a group (first `limit`). */
   members(chatId: string, limit: number): Promise<{ name: string; username?: string; admin?: boolean }[]>;
+  /** Who uses a phone number (international, "+…"), and what they show to anyone; leaves the user's contacts as they were. */
+  lookupPhone(phone: string): Promise<PhoneLookup>;
+  /** Who uses an @username (without @), and what they show to anyone. */
+  lookupUsername(username: string): Promise<UsernameLookup>;
 }
