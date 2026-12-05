@@ -202,6 +202,8 @@ export interface TelegramPort {
   react(chatId: string, messageId: number, emoji: string): Promise<void>;
   /** Replaces the text (or a file's caption) of a message the user sent. */
   editText(chatId: string, messageId: number, text: string): Promise<void>;
+  /** Deletes a message the user sent, for everyone in the chat. */
+  deleteForEveryone(chatId: string, messageId: number): Promise<void>;
   /** Presses an inline button of a bot's message; returns the bot's popup answer, if any. */
   press(chatId: string, messageId: number, button: { text?: string; row?: number; column?: number }): Promise<string | undefined>;
   /** Members of a group (first `limit`). */

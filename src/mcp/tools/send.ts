@@ -368,4 +368,25 @@ export const editMessageTool = defineTool({
   },
 });
 
-export const sendTools = [sendMessageTool, sendFileTool, sendVoiceTool, reactTool, editMessageTool, createUploadLinkTool, listUploadsTool, botTool];
+export const deleteMessageTool = defineTool({
+  name: 'telegram_delete_message',
+  title: 'Delete a sent Telegram message for everyone',
+  description:
+    "Deletes a message the user sent (text, file, photo, voice message) for everyone in the chat, as Telegram's own \"Delete for everyone\". It cannot be undone. Delete only a message the user clearly pointed to; if there is any doubt which one, show it (time and text or file name) and delete once they confirm.",
+  inputSchema: {
+    chat: chatParam,
+    message_id: z.union([z.string().max(30), z.number().int()]).describe("The user's message to delete (the id after # in telegram_read_chat, or message_id from a send)."),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+  async handler(args, ctx) {
+    const chat = await resolveChat(ctx, args.chat);
+    const id = messageId(args.message_id);
+    const [m] = await ctx.tg.messages(chat.id, [id]);
+    if (!m) throw new ToolInputError(`No message ${id} in ${chat.name} (it may be deleted already).`);
+    if (!m.out) return errorResult("Only messages the user sent can be deleted for everyone from here.");
+    await ctx.tg.deleteForEveryone(chat.id, id);
+    return jsonResult({ deleted: true, chat: chat.name, message_id: id, was: m.media?.filename ?? ((m.text ?? '').slice(0, 120) || m.kind) });
+  },
+});
+
+export const sendTools = [sendMessageTool, sendFileTool, sendVoiceTool, reactTool, editMessageTool, deleteMessageTool, createUploadLinkTool, listUploadsTool, botTool];

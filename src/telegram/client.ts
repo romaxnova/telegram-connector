@@ -637,6 +637,20 @@ export class TelegramService implements TelegramPort {
     });
   }
 
+  async deleteForEveryone(chatId: string, messageId: number): Promise<void> {
+    await this.call(async (c) => {
+      const peer = await this.peer(c, chatId);
+      try {
+        await c.deleteMessages(peer, [messageId], { revoke: true });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/MESSAGE_DELETE_FORBIDDEN/.test(msg)) throw new ToolInputError('Telegram does not allow deleting that message for everyone here.');
+        throw err;
+      }
+      this.dialogCache = undefined;
+    });
+  }
+
   async editText(chatId: string, messageId: number, text: string): Promise<void> {
     await this.call(async (c) => {
       const peer = await this.peer(c, chatId);

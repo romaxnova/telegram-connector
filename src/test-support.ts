@@ -112,6 +112,10 @@ export class FakeTelegram implements TelegramPort {
   async react(chatId: string, messageId: number, emoji: string): Promise<void> {
     this.reactions.push({ chatId, messageId, emoji });
   }
+  deletions: { chatId: string; messageId: number }[] = [];
+  async deleteForEveryone(chatId: string, messageId: number): Promise<void> {
+    this.deletions.push({ chatId, messageId });
+  }
   edits: { chatId: string; messageId: number; text: string }[] = [];
   async editText(chatId: string, messageId: number, text: string): Promise<void> {
     this.edits.push({ chatId, messageId, text });

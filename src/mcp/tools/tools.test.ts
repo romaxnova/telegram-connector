@@ -11,7 +11,7 @@ import { openDatabase } from '../../db.js';
 import { makePdf, makePng } from '../../test-fixtures.js';
 import { listChatsTool, readChatTool, searchTool, markReadTool, statusTool, groupInfoTool } from './chats.js';
 import { filesToLinkTool, getFileTool, listFilesTool } from './files.js';
-import { botTool, createUploadLinkTool, editMessageTool, reactTool, sendFileTool, sendMessageTool, sendVoiceTool } from './send.js';
+import { botTool, createUploadLinkTool, deleteMessageTool, editMessageTool, reactTool, sendFileTool, sendMessageTool, sendVoiceTool } from './send.js';
 import { createMcpServer } from '../server.js';
 import { allTools } from './index.js';
 import { spawnSync } from 'node:child_process';
@@ -522,4 +522,15 @@ test('lookups: offered unless their daily limit is 0, read-only, and announced i
   const none = { ...ctx, config: testConfig({ TELEGRAM_LOOKUP_DAILY_LIMIT: '0', TELEGRAM_USERNAME_LOOKUP_DAILY_LIMIT: '0' }) };
   assert.ok(!listed(none).some((n) => n.includes('lookup')));
   assert.doesNotMatch(serverInstructions(none), /lookup/);
+});
+
+test('delete: the own messages of the user are deleted for everyone; others are refused', async () => {
+  const ctx = seeded();
+  const mine = ctx.tg.add(GROUP, { text: 'Mediakit', out: true, senderName: 'me' });
+  const theirs = ctx.tg.add(GROUP, { text: 'Je propose 1100 €', senderName: 'Alice Martin' });
+  const ok = await call(deleteMessageTool, { chat: GROUP, message_id: mine.id }, ctx);
+  assert.equal(ok.isError, false, ok.text);
+  assert.deepEqual(ctx.tg.deletions, [{ chatId: GROUP, messageId: mine.id }]);
+  assert.match((await call(deleteMessageTool, { chat: GROUP, message_id: theirs.id }, ctx)).text, /Only messages the user sent/);
+  assert.equal(ctx.tg.deletions.length, 1);
 });

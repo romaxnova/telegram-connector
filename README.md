@@ -22,7 +22,7 @@ You run your own private copy. It logs in to your Telegram account like another 
 | Read | `telegram_status`, `telegram_list_chats`, `telegram_read_chat`, `telegram_search_messages` (one chat or everywhere), `telegram_group_info` |
 | Files | `telegram_list_files`, `telegram_get_file` (PDF/Word/Excel/PowerPoint as text, photos as images), `telegram_files_to_link` (to Drive, Gmail or WhatsApp) |
 | Look up | `telegram_lookup_phone` (one phone number), `telegram_lookup_username` (one @username): who uses it, names, bio, last seen, profile photo, badges; limited per day, see below |
-| Write | `telegram_send_message`, `telegram_send_file`, `telegram_send_voice` (optional), `telegram_react`, `telegram_edit_message`, `telegram_create_upload_link`, `telegram_list_uploads`, `telegram_mark_read`, `telegram_bot`, `telegram_schedule_send`, `telegram_list_scheduled`, `telegram_cancel_scheduled` |
+| Write | `telegram_send_message`, `telegram_send_file`, `telegram_send_voice` (optional), `telegram_react`, `telegram_edit_message`, `telegram_delete_message`, `telegram_create_upload_link`, `telegram_list_uploads`, `telegram_mark_read`, `telegram_bot`, `telegram_schedule_send`, `telegram_list_scheduled`, `telegram_cancel_scheduled` |
 
 In Claude's connector settings, set `telegram_send_message`, `telegram_send_file` and `telegram_bot` to **Ask**.
 
