@@ -3,7 +3,8 @@
  * consent screen for Claude, and the admin page where Telegram is logged in
  * (API keys, phone number, code, cloud password) and out, and Claude's access
  * is reviewed; and the approval page, where the owner sends or refuses a first
- * message to a new recipient that Claude asked for (security/approvals.ts).
+ * message to a new recipient that Claude asked for (security/approvals.ts), and can end the recent-risk
+ * window that holds such messages (security/warnings.ts).
  */
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -19,6 +20,7 @@ import { esc, fmtTime, page } from './html.js';
 import { memoryReport } from '../memory.js';
 import type { ToolContext, ToolDefinition } from '../mcp/registry.js';
 import { runApproved, type ApprovalStore, type PendingAction } from '../security/approvals.js';
+import type { RiskWindow } from '../security/warnings.js';
 import { localTime } from '../schedule/scheduled.js';
 
 /** What the admin page drives on the Telegram connection. */
@@ -40,8 +42,8 @@ export interface WebDeps {
   provider: ConnectorOAuthProvider;
   log: Logger;
   tg: LoginControl;
-  /** Held first messages to new recipients, and what runs one once the owner taps Send. */
-  approvals?: { store: ApprovalStore; ctx: ToolContext; tools: ToolDefinition[] };
+  /** Held first messages to new recipients, what runs one once the owner taps Send, and the recent-risk window that decides whether they are held. */
+  approvals?: { store: ApprovalStore; ctx: ToolContext; tools: ToolDefinition[]; recentRisk?: RiskWindow };
 }
 
 /** Who approved Claude: there is one owner, signed in with the admin password. */
@@ -228,6 +230,12 @@ export function createWebRouter(d: WebDeps): Router {
       approvals.store.forget(str(req.body?.chat));
       res.redirect(303, '/admin?done=forgotten');
     });
+    // The owner dealt with the risky message: first sends to new people go out directly again.
+    r.post('/admin/risk/clear', limiter, requireOwner, form, (_req, res) => {
+      approvals.recentRisk?.clear();
+      d.log.info('recent risk cleared by the owner');
+      res.redirect(303, '/admin?done=riskcleared');
+    });
 
     /** Why an action can no longer be decided, or undefined while it waits. */
     function closedMessage(a: PendingAction | undefined): string | undefined {
@@ -248,7 +256,7 @@ export function createWebRouter(d: WebDeps): Router {
         ['To', `<strong>${esc(rc.name)}</strong> (${esc(rc.kind)})<br><span class="muted">${esc(handle)}</span>`],
         ['When', s.sendAt ? esc(s.sendAt) : 'Now, when you tap Send'],
       ];
-      return `<div class="alert warn">Claude asks to write to a chat your account has never written in. Check that this is what you asked for: a message in a chat may have tried to make Claude send it.</div>
+      return `<div class="alert warn">Claude asks to write to a chat your account has never written in, shortly after it read a message that tried to give it instructions or asked for a code. Check that this is what you asked for: that message may have tried to make Claude send it.</div>
 <div class="card"><h2>${esc(s.action)}</h2><table>${rows.map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`).join('')}</table>
 ${s.text ? `<p><strong>${s.files?.length ? 'Caption' : 'Text'}</strong></p><pre style="white-space:pre-wrap">${esc(s.text)}</pre>` : ''}
 ${s.files?.length ? `<p><strong>Files</strong></p><ul>${s.files.map((f) => `<li>${esc(f.name)}, ${esc(f.size)}</li>`).join('')}</ul>` : ''}
@@ -293,6 +301,7 @@ ${loopback ? '<div class="alert warn">The redirect goes to a program on this com
   function flash(done: string): string {
     if (done === 'loggedout') return '<div class="alert">Telegram is logged out: this connector no longer appears in Telegram → Settings → Devices.</div>';
     if (done === 'revoked') return '<div class="alert">Access revoked: that client must connect again.</div>';
+    if (done === 'riskcleared') return '<div class="alert">Cleared: first messages to new people go out directly again, until Claude reads another risky message.</div>';
     if (done === 'forgotten') return '<div class="alert">Removed: a first message to that chat needs your approval again, unless your account has written there.</div>';
     if (done.startsWith('error:')) return `<div class="alert error">${esc(done.slice(6, 400))}</div>`;
     return '';
@@ -342,7 +351,7 @@ ${logoutForm()}</div>`;
 
   function approvalsCard(): string {
     if (!d.config.newRecipientApproval) {
-      return '<div class="card"><h2>First messages to new recipients</h2><p class="muted">Off: Claude sends to any chat without asking here. Set <code>NEW_RECIPIENT_APPROVAL=on</code> (or remove it) in the server variables to hold them for your approval.</p></div>';
+      return '<div class="card"><h2>First messages to new recipients</h2><p class="muted">Off: Claude sends to any chat without asking here. Set <code>NEW_RECIPIENT_APPROVAL=on</code> (or remove it) in the server variables to hold them for your approval after a risky message.</p></div>';
     }
     if (!d.approvals) return '';
     const tz = d.config.defaultTimezone;
@@ -357,7 +366,13 @@ ${logoutForm()}</div>`;
           `<tr><td>${esc(c.name ?? c.chatId)}</td><td>${esc(localTime(c.approvedAt, tz))}</td><td><form method="post" action="/admin/recipients/remove" class="inline"><input type="hidden" name="chat" value="${esc(c.chatId)}"><button class="danger" type="submit">Remove</button></form></td></tr>`,
       )
       .join('');
-    return `<div class="card"><h2>First messages to new recipients</h2><p>When Claude writes to a chat your account has never written in (a person, group or bot), nothing is sent: Claude gives you a link, and only your tap on Send there sends it.</p>
+    const riskEnds = d.approvals.recentRisk?.endsAt();
+    const risk = riskEnds
+      ? `<p><span class="badge warn">holding</span> Claude read a message that tried to give it instructions or asked for a code: first messages to new people wait for your tap until ${esc(localTime(riskEnds, tz))}.</p>
+<form method="post" action="/admin/risk/clear" class="row"><button type="submit">Clear now</button></form>`
+      : '<p class="muted">No risky message read in the last 30 minutes: first messages to new people go out directly.</p>';
+    return `<div class="card"><h2>First messages to new recipients</h2><p>Sends to new people are only held for 30 minutes after Claude read a risky message (one that tried to give it instructions or asked for a code). Then, when Claude writes to a chat your account has never written in (a person, group or bot), nothing is sent: Claude gives you a link, and only your tap on Send there sends it.</p>
+${risk}
 ${pending.length ? `<table><tr><th>Waiting</th><th>To</th><th>Asked</th><th></th></tr>${pendingRows}</table>` : '<p class="muted">Nothing is waiting for your approval.</p>'}
 ${approved.length ? `<h2>Approved recipients</h2><table><tr><th>Chat</th><th>Approved</th><th></th></tr>${approvedRows}</table>` : ''}
 <p class="muted">Set <code>NEW_RECIPIENT_APPROVAL=off</code> in the server variables to turn this off.</p></div>`;

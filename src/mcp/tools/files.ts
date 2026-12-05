@@ -13,7 +13,7 @@ import { clip, clipNote, defineTool, jsonResult, textResult, ToolInputError, wit
 import { chatParam, fmt, mediaPhrase, messageId, parseWhen, resolveChat, sinceParam, THIRD_PARTY_NOTE, untilParam } from './common.js';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { isKnownChat, knownChats } from '../../security/approvals.js';
-import { messageWarnings, SECURITY_NOTE } from '../../security/warnings.js';
+import { posesAsStaff, screen, screenMessage, SECURITY_NOTE, STAFF_WARNING } from '../../security/warnings.js';
 import { FILE_KINDS, type ChatInfo, type FileFilter, type MessageInfo } from '../../telegram/types.js';
 import { humanSize, MAX_IMAGE_BYTES, readFileContent } from '../extract/readable.js';
 import { extensionForMime, sniffMime, VIEWABLE_IMAGE_TYPES } from '../file-types.js';
@@ -79,6 +79,7 @@ export const listFilesTool = defineTool({
     const files = hits.map((m) => {
       const c = chatOf(m.chatId);
       const k = known.get(m.chatId);
+      const { message, warnings } = screenMessage(m, dialogs.has(m.chatId) ? c : undefined, k !== true, ctx.recentRisk);
       return {
         chat: chat ? undefined : c.name,
         chat_id: m.chatId,
@@ -89,8 +90,8 @@ export const listFilesTool = defineTool({
         name: m.media ? fileName(m) : undefined,
         mime_type: m.media?.mimetype,
         size: m.media?.size ? humanSize(m.media.size) : undefined,
-        caption: m.text,
-        warning: messageWarnings(m, dialogs.has(m.chatId) ? c : undefined, k !== true),
+        caption: message.text,
+        warning: warnings,
         unknown_sender: (!m.out && k === false && !c.contact) || undefined,
       };
     });
@@ -124,8 +125,8 @@ export const getFileTool = defineTool({
 });
 
 /**
- * Warning signs of a file someone else sent, in its caption and in what was read from it (a document can
- * carry instructions meant for Claude), added to the result's text.
+ * A file someone else sent, as Claude may see it: the result's text (its caption and what was read from the
+ * file: a document can carry instructions meant for Claude) screened, with its warning signs added.
  */
 async function withWarnings(ctx: ToolContext, chat: ChatInfo, msg: MessageInfo, result: CallToolResult): Promise<CallToolResult> {
   if (msg.out) return result;
@@ -133,14 +134,15 @@ async function withWarnings(ctx: ToolContext, chat: ChatInfo, msg: MessageInfo, 
   if (first < 0) return result;
   const block = result.content[first] as { type: 'text'; text: string };
   const known = await isKnownChat(ctx, chat);
-  const warning = messageWarnings(msg, chat, known !== true, block.text);
+  const screened = screen(block.text, { fromStranger: known !== true, ...(msg.links ? { links: msg.links } : {}), risk: ctx.recentRisk });
+  const warning = [...screened.warnings, ...(posesAsStaff(chat) ? [STAFF_WARNING] : [])];
   const notes = [
     ...(known === false && !chat.contact ? ['unknown_sender: true (the user has never written in this chat and it is not a saved contact)'] : []),
     ...(warning.length ? [`warning: ${JSON.stringify(warning)}`, `security_note: ${SECURITY_NOTE}`] : []),
   ];
-  if (!notes.length) return result;
+  if (!notes.length && screened.text === block.text) return result;
   const content = [...result.content];
-  content[first] = { type: 'text', text: `${block.text}\n\n${notes.join('\n')}` };
+  content[first] = { type: 'text', text: `${screened.text}${notes.length ? `\n\n${notes.join('\n')}` : ''}` };
   return { ...result, content };
 }
 

@@ -10,6 +10,7 @@ import { UploadStore } from './uploads.js';
 import { openDatabase } from './db.js';
 import { ApprovalStore } from './security/approvals.js';
 import { LookupLimits } from './security/lookup-limits.js';
+import { RiskWindow } from './security/warnings.js';
 import { TelegramUnavailable } from './telegram/client.js';
 import type { ChatInfo, HistoryOptions, LinkState, MessageInfo, OutgoingFile, PhoneLookup, SearchOptions, TelegramPort, UsernameLookup } from './telegram/types.js';
 
@@ -154,6 +155,7 @@ export function testContext(overrides: Partial<ToolContext> = {}): ToolContext &
     uploads: new UploadStore(),
     tg: new FakeTelegram(),
     approvals: new ApprovalStore(db, [TEST_KEY]),
+    recentRisk: new RiskWindow(),
     lookups: new LookupLimits(db, { daily: { phone: 20, username: 50 }, timeZone: 'Europe/Paris' }),
     ...overrides,
   } as ToolContext & {

@@ -44,7 +44,7 @@ export interface Config {
   ocr: OcrConfig | undefined;
   /** Bots (usernames, lower case, without @) Claude may talk to through telegram_bot. Empty: none. */
   botAllowlist: string[];
-  /** First messages to a chat the account never wrote in wait for the owner's tap on an approval page (NEW_RECIPIENT_APPROVAL, on by default). */
+  /** Shortly after a risky read, first messages to a chat the account never wrote in wait for the owner's tap on an approval page (NEW_RECIPIENT_APPROVAL, on by default). */
   newRecipientApproval: boolean;
   /** Phone numbers telegram_lookup_phone may look up per day (TELEGRAM_LOOKUP_DAILY_LIMIT, default 20; 0 turns the tool off). */
   lookupDailyLimit: number;

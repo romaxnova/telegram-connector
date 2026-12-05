@@ -6,6 +6,7 @@
 import type { ScheduledStore } from './schedule/scheduled.js';
 import type { ApprovalStore } from './security/approvals.js';
 import type { LookupLimits } from './security/lookup-limits.js';
+import { RiskWindow } from './security/warnings.js';
 import type { MediaTextCache } from './media/media-text.js';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -48,6 +49,8 @@ export interface AppDeps {
   approvals?: ApprovalStore;
   /** Daily allowances of lookups; without it, lookups are refused. */
   lookups?: LookupLimits;
+  /** Whether Claude recently read a risky message (first sends to new recipients are held meanwhile); created here when not given. */
+  recentRisk?: RiskWindow;
 }
 
 export function createApp(d: AppDeps): Express {
@@ -79,7 +82,8 @@ export function createApp(d: AppDeps): Express {
 
   // ---- MCP endpoint ----
   const uploads = d.uploads ?? new UploadStore();
-  const ctx: ToolContext = { config, log, uploads, tg: d.tg, ...(d.fetchImpl ? { fetchImpl: d.fetchImpl } : {}), ...(d.mediaText ? { mediaText: d.mediaText } : {}), ...(d.scheduled ? { scheduled: d.scheduled } : {}), ...(d.approvals ? { approvals: d.approvals } : {}), ...(d.lookups ? { lookups: d.lookups } : {}) };
+  const recentRisk = d.recentRisk ?? new RiskWindow();
+  const ctx: ToolContext = { config, log, uploads, tg: d.tg, recentRisk, ...(d.fetchImpl ? { fetchImpl: d.fetchImpl } : {}), ...(d.mediaText ? { mediaText: d.mediaText } : {}), ...(d.scheduled ? { scheduled: d.scheduled } : {}), ...(d.approvals ? { approvals: d.approvals } : {}), ...(d.lookups ? { lookups: d.lookups } : {}) };
   const mcp = express.Router();
   mcp.use(rateLimit({ windowMs: 60 * 1000, limit: 300, standardHeaders: true, legacyHeaders: false }));
   if (config.anthropicIpLock) mcp.use(ipAllowlist(config.anthropicIpRanges, log));
@@ -128,7 +132,7 @@ export function createApp(d: AppDeps): Express {
   app.use('/upload', uploadRouter(uploads, log));
 
   // ---- Browser pages ----
-  app.use(createWebRouter({ config, store: d.store, clients: d.clients, provider: d.provider, log, tg: d.tg, ...(d.approvals ? { approvals: { store: d.approvals, ctx, tools: d.tools } } : {}) }));
+  app.use(createWebRouter({ config, store: d.store, clients: d.clients, provider: d.provider, log, tg: d.tg, ...(d.approvals ? { approvals: { store: d.approvals, ctx, tools: d.tools, recentRisk } } : {}) }));
 
   app.use((_req, res) => {
     res.status(404).type('text/plain').send('Not found');

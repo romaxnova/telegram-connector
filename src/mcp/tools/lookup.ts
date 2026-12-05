@@ -11,7 +11,7 @@ import { shrinkImage } from '../image.js';
 import { internationalNumber, TelegramError, TelegramUnavailable } from '../../telegram/client.js';
 import { floodSeconds, LOOKUP_CONTACT_NAME } from '../../telegram/lookup.js';
 import { LOOKUP_MIN_GAP_MS, type LookupKind, type LookupTake } from '../../security/lookup-limits.js';
-import { posesAsStaff, STAFF_WARNING } from '../../security/warnings.js';
+import { posesAsStaff, screen, SECURITY_NOTE, STAFF_WARNING } from '../../security/warnings.js';
 import type { LastSeen, PublicProfile } from '../../telegram/types.js';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 
@@ -94,6 +94,14 @@ function profileFields(ctx: ToolContext, p: PublicProfile, image: boolean): Reco
   const name = [p.firstName, p.lastName].filter(Boolean).join(' ');
   const badges = (['verified', 'premium', 'bot', 'support', 'scam', 'fake', 'deleted'] as const).filter((k) => p[k]);
   const warning = warningsOf(p);
+  // Text the person or channel wrote, screened like messages from strangers: sentences addressed to an AI are
+  // cut out, their warnings added, and a risky one starts the recent-risk window.
+  const said = (t: string | undefined): string | undefined => {
+    if (!t) return t;
+    const s = screen(t, { fromStranger: true, risk: ctx.recentRisk });
+    for (const w of s.warnings) if (!warning.includes(w)) warning.push(w);
+    return s.text;
+  };
   const b = p.birthday;
   const fields: Record<string, unknown> = {
     [person ? 'user_id' : 'chat_id']: p.id,
@@ -106,7 +114,7 @@ function profileFields(ctx: ToolContext, p: PublicProfile, image: boolean): Reco
     username: p.usernames[0] ? `@${p.usernames[0]}` : undefined,
     other_usernames: p.usernames.length > 1 ? p.usernames.slice(1).map((u) => `@${u}`) : undefined,
     phone: p.phone,
-    [person ? 'bio' : 'description']: p.about,
+    [person ? 'bio' : 'description']: said(p.about),
     last_seen: lastSeenText(p.lastSeen, tz),
     photo: image ? (p.photo?.public ? 'their public photo, shown below (the main one is hidden from this account)' : 'shown below') : p.photoError ? `could not be loaded (${p.photoError})` : p.photo ? 'could not be decoded' : 'none, or hidden by their privacy settings',
     badges: badges.length ? badges : undefined,
@@ -114,12 +122,13 @@ function profileFields(ctx: ToolContext, p: PublicProfile, image: boolean): Reco
     birthday: b ? `${b.year ? `${b.year}-` : ''}${String(b.month).padStart(2, '0')}-${String(b.day).padStart(2, '0')}` : undefined,
     groups_in_common: p.commonChats,
     personal_channel: p.personalChannel ? { chat_id: p.personalChannel.id, title: p.personalChannel.title, username: p.personalChannel.username ? `@${p.personalChannel.username}` : undefined } : undefined,
-    business: p.business ? { address: p.business.address, intro: [p.business.introTitle, p.business.introText].filter(Boolean).join(': ') || undefined, hours_timezone: p.business.hoursTimezone } : undefined,
+    business: p.business ? { address: said(p.business.address), intro: said([p.business.introTitle, p.business.introText].filter(Boolean).join(': ') || undefined), hours_timezone: p.business.hoursTimezone } : undefined,
     members: p.members,
     has_your_number: p.mutualContact ? 'yes: they have the user\'s number in their contacts' : undefined,
     blocked_by_you: p.blockedByMe || undefined,
     incomplete: p.incomplete,
     warning: warning.length ? warning : undefined,
+    security_note: warning.length ? SECURITY_NOTE : undefined,
   };
   // Only what is known: an absent field must not hide the tool's own (the number looked up, the username asked).
   return Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));

@@ -33,7 +33,7 @@ export const scheduleSendTool = defineTool({
     'Sends a text message later, at send_at, from the server itself: no chat needs to be open, and it survives restarts. Use it for "send it tomorrow at 8:30". ' +
     'Same rule as sending now: unless the user dictated the exact words, show them the text, the recipient and the time first, and schedule only once they agree. ' +
     "If Telegram is disconnected at that time the server keeps trying for 6 hours; if it cannot send, it says so in the user's Saved Messages. telegram_list_scheduled shows what is waiting, telegram_cancel_scheduled cancels. " +
-    'A first message to a chat this account never wrote in is held when it is scheduled: the result has held_for_approval and an approve_url the user opens to schedule it; give the user that link and do not try another way.',
+    'Shortly after a message tried to steer Claude or asked for a code, a first message to a chat this account never wrote in is held when it is scheduled: the result has held_for_approval and an approve_url the user opens to schedule it; give the user that link and do not try another way.',
   inputSchema: {
     chat: chatParam,
     text: z.string().min(1).max(20_000),
