@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Api } from 'telegram';
+import { Api, errors } from 'telegram';
 import bigInt from 'big-integer';
 import { explain, internationalNumber, TelegramService } from './client.js';
 import { SecretStore } from './secrets.js';
@@ -67,5 +67,7 @@ test('login steps: API keys validated and kept encrypted; phone numbers must be 
 test('Telegram errors in words', () => {
   assert.match(explain({ errorMessage: 'PHONE_CODE_INVALID' }), /code is wrong/);
   assert.match(explain({ errorMessage: 'FLOOD_WAIT_42' }), /wait 42 seconds/);
+  // What GramJS throws: errorMessage is only "FLOOD", the seconds are a field.
+  assert.match(explain(new errors.FloodWaitError({ request: new Api.contacts.ImportContacts({ contacts: [] }), capture: 3600 })), /wait 3600 seconds/);
   assert.match(explain({ errorMessage: 'PASSWORD_HASH_INVALID' }), /cloud password/);
 });

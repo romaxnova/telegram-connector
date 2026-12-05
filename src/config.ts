@@ -46,6 +46,10 @@ export interface Config {
   botAllowlist: string[];
   /** Shortly after a risky read, first messages to a chat the account never wrote in wait for the owner's tap on an approval page (NEW_RECIPIENT_APPROVAL, on by default). */
   newRecipientApproval: boolean;
+  /** Phone numbers telegram_lookup_phone may look up per day (TELEGRAM_LOOKUP_DAILY_LIMIT, default 20; 0 turns the tool off). */
+  lookupDailyLimit: number;
+  /** @usernames telegram_lookup_username may look up per day, an allowance of their own (TELEGRAM_USERNAME_LOOKUP_DAILY_LIMIT, default 50; 0 turns the tool off). */
+  usernameLookupDailyLimit: number;
   /** Redirect URIs an OAuth client may use. Loopback entries match any port; an entry ending in "/*" any one last path segment. */
   allowedRedirectUris: string[];
   /** Hosts from which Client ID Metadata Documents may be fetched. */
@@ -237,6 +241,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ocr: ocrConfig(env),
     botAllowlist: list(optional(env, 'TELEGRAM_BOT_ALLOWLIST', '').toLowerCase()).map((b) => b.replace(/^@/, '')),
     newRecipientApproval: bool(env, 'NEW_RECIPIENT_APPROVAL', true),
+    lookupDailyLimit: int(env, 'TELEGRAM_LOOKUP_DAILY_LIMIT', 20, 0, 50),
+    usernameLookupDailyLimit: int(env, 'TELEGRAM_USERNAME_LOOKUP_DAILY_LIMIT', 50, 0, 200),
     allowedRedirectUris: [...DEFAULT_REDIRECT_URIS, ...list(optional(env, 'EXTRA_REDIRECT_URIS', ''))],
     cimdAllowedHosts: list(optional(env, 'CIMD_ALLOWED_HOSTS', 'claude.ai').toLowerCase()),
     dcrEnabled: bool(env, 'DCR_ENABLED', true),

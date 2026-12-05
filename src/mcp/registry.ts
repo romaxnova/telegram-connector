@@ -4,6 +4,7 @@
  */
 import type { ScheduledStore } from '../schedule/scheduled.js';
 import type { ApprovalStore } from '../security/approvals.js';
+import type { LookupLimits } from '../security/lookup-limits.js';
 import type { RiskWindow } from '../security/warnings.js';
 import type { MediaTextCache } from '../media/media-text.js';
 import * as z from 'zod';
@@ -28,6 +29,8 @@ export interface ToolContext {
   scheduled?: ScheduledStore;
   /** Sends held until the owner approves them, and the chats approved so far (security/approvals.ts). */
   approvals?: ApprovalStore;
+  /** Daily allowances and spacing of lookups (telegram_lookup_phone, telegram_lookup_username); without it, lookups are refused. */
+  lookups?: LookupLimits;
   /**
    * Set while Claude recently read a message that tried to steer it or asked for a code (security/warnings.ts):
    * only then are first sends to new recipients held. One per server process, in memory.

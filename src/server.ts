@@ -3,6 +3,7 @@
  */
 import { ScheduledSender, ScheduledStore } from './schedule/scheduled.js';
 import { ApprovalStore } from './security/approvals.js';
+import { LookupLimits } from './security/lookup-limits.js';
 import { RiskWindow } from './security/warnings.js';
 import sharp from 'sharp';
 import { MediaTextCache } from './media/media-text.js';
@@ -69,7 +70,8 @@ function main(): void {
     approvals.clear();
     recentRisk.clear();
   };
-  const app = createApp({ config, log, store, clients, provider, tools: allTools, tg, uploads, mediaText, scheduled, approvals, recentRisk });
+  const lookups = new LookupLimits(db, { daily: { phone: config.lookupDailyLimit, username: config.usernameLookupDailyLimit }, timeZone: config.defaultTimezone });
+  const app = createApp({ config, log, store, clients, provider, tools: allTools, tg, uploads, mediaText, scheduled, approvals, recentRisk, lookups });
   const server = app.listen(config.port, '0.0.0.0', (err?: Error) => {
     if (err) {
       log.error('could not start listening', { port: config.port, error: err.message });

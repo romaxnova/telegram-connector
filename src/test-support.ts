@@ -9,8 +9,10 @@ import { runTool } from './mcp/server.js';
 import { UploadStore } from './uploads.js';
 import { openDatabase } from './db.js';
 import { ApprovalStore } from './security/approvals.js';
+import { LookupLimits } from './security/lookup-limits.js';
 import { RiskWindow } from './security/warnings.js';
-import type { ChatInfo, HistoryOptions, LinkState, MessageInfo, OutgoingFile, SearchOptions, TelegramPort } from './telegram/types.js';
+import { TelegramUnavailable } from './telegram/client.js';
+import type { ChatInfo, HistoryOptions, LinkState, MessageInfo, OutgoingFile, PhoneLookup, SearchOptions, TelegramPort, UsernameLookup } from './telegram/types.js';
 
 export const TEST_KEY = Buffer.alloc(32, 7);
 
@@ -125,10 +127,38 @@ export class FakeTelegram implements TelegramPort {
   async members(): Promise<{ name: string; username?: string; admin?: boolean }[]> {
     return [{ name: 'Alice', username: 'alice', admin: true }, { name: 'Bob' }];
   }
+  /** Scripted lookup answers, by "+digits" and by username; anything else is not found. */
+  phoneResults = new Map<string, PhoneLookup | Error>();
+  usernameResults = new Map<string, UsernameLookup | Error>();
+  lookedUp: string[] = [];
+  async lookupPhone(phone: string): Promise<PhoneLookup> {
+    if (this.state.state !== 'open') throw new TelegramUnavailable('Telegram is not connected.');
+    this.lookedUp.push(phone);
+    const r = this.phoneResults.get(phone) ?? { found: false };
+    if (r instanceof Error) throw r;
+    return r;
+  }
+  async lookupUsername(username: string): Promise<UsernameLookup> {
+    if (this.state.state !== 'open') throw new TelegramUnavailable('Telegram is not connected.');
+    this.lookedUp.push(`@${username}`);
+    const r = this.usernameResults.get(username.toLowerCase()) ?? { found: false };
+    if (r instanceof Error) throw r;
+    return r;
+  }
 }
 
 export function testContext(overrides: Partial<ToolContext> = {}): ToolContext & { tg: FakeTelegram } {
-  return { config: testConfig(), log: silentLogger, uploads: new UploadStore(), tg: new FakeTelegram(), approvals: new ApprovalStore(openDatabase(':memory:'), [TEST_KEY]), recentRisk: new RiskWindow(), ...overrides } as ToolContext & {
+  const db = openDatabase(':memory:');
+  return {
+    config: testConfig(),
+    log: silentLogger,
+    uploads: new UploadStore(),
+    tg: new FakeTelegram(),
+    approvals: new ApprovalStore(db, [TEST_KEY]),
+    recentRisk: new RiskWindow(),
+    lookups: new LookupLimits(db, { daily: { phone: 20, username: 50 }, timeZone: 'Europe/Paris' }),
+    ...overrides,
+  } as ToolContext & {
     tg: FakeTelegram;
   };
 }
