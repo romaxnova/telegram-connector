@@ -44,7 +44,7 @@ export interface Config {
   ocr: OcrConfig | undefined;
   /** Bots (usernames, lower case, without @) Claude may talk to through telegram_bot. Empty: none. */
   botAllowlist: string[];
-  /** First messages to a chat the account never wrote in wait for the owner's tap on an approval page (NEW_RECIPIENT_APPROVAL, on by default). */
+  /** Shortly after a risky read, first messages to a chat the account never wrote in wait for the owner's tap on an approval page (NEW_RECIPIENT_APPROVAL, on by default). */
   newRecipientApproval: boolean;
   /** Redirect URIs an OAuth client may use. Loopback entries match any port; an entry ending in "/*" any one last path segment. */
   allowedRedirectUris: string[];

@@ -4,6 +4,7 @@
  */
 import type { ScheduledStore } from '../schedule/scheduled.js';
 import type { ApprovalStore } from '../security/approvals.js';
+import type { RiskWindow } from '../security/warnings.js';
 import type { MediaTextCache } from '../media/media-text.js';
 import * as z from 'zod';
 import type { CallToolResult } from '@modelcontextprotocol/server';
@@ -27,6 +28,11 @@ export interface ToolContext {
   scheduled?: ScheduledStore;
   /** Sends held until the owner approves them, and the chats approved so far (security/approvals.ts). */
   approvals?: ApprovalStore;
+  /**
+   * Set while Claude recently read a message that tried to steer it or asked for a code (security/warnings.ts):
+   * only then are first sends to new recipients held. One per server process, in memory.
+   */
+  recentRisk?: RiskWindow;
   /** Set only while the owner's approval page runs a held call: the id of that pending action, which lets it through the hold. */
   approved?: string;
 }
