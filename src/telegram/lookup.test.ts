@@ -207,20 +207,93 @@ test('lookup by phone: otherwise imported under a neutral name, removed at once,
 });
 
 test('lookup by phone: no account, or hidden by its owner; Telegram limiting imports', async () => {
+  // Telegram keeps an imported number in the address book even when it matches no one (to tell
+  // when its owner joins): it is removed again by number.
   const none = fakeApi({
     'contacts.ResolvePhone': notOccupied,
     'contacts.GetContacts': noContacts,
     'contacts.ImportContacts': () => new Api.contacts.ImportedContacts({ imported: [], popularInvites: [], retryContacts: [], users: [] }),
+    'contacts.DeleteByPhones': (req: Api.contacts.DeleteByPhones) => {
+      assert.deepEqual(req.phones, [PHONE]);
+      return true;
+    },
   });
   assert.deepEqual(await lookupPhone(none.api, PHONE), { found: false });
-  assert.deepEqual(none.calls, ['contacts.ResolvePhone', 'contacts.GetContacts', 'contacts.ImportContacts'], 'nothing to remove');
+  assert.deepEqual(none.calls, ['contacts.ResolvePhone', 'contacts.GetContacts', 'contacts.ImportContacts', 'contacts.DeleteByPhones']);
 
+  // That removal refused twice: said, so the user knows the number stays in the address book.
+  const stuck = fakeApi({
+    'contacts.ResolvePhone': notOccupied,
+    'contacts.GetContacts': noContacts,
+    'contacts.ImportContacts': () => new Api.contacts.ImportedContacts({ imported: [], popularInvites: [], retryContacts: [], users: [] }),
+    'contacts.DeleteByPhones': (req) => {
+      throw flood(3000, req);
+    },
+  });
+  const s = await lookupPhone(stuck.api, PHONE);
+  assert.ok(!s.found);
+  assert.match(s.cleanupFailed ?? '', /wait 3000 seconds/);
+
+  // retry_contacts: nothing was imported, so there is nothing to remove.
   const limited = fakeApi({
     'contacts.ResolvePhone': notOccupied,
     'contacts.GetContacts': noContacts,
     'contacts.ImportContacts': (req: Api.contacts.ImportContacts) => new Api.contacts.ImportedContacts({ imported: [], popularInvites: [], retryContacts: [(req.contacts[0] as Api.InputPhoneContact).clientId], users: [] }),
   });
   assert.deepEqual(await lookupPhone(limited.api, PHONE), { found: false, importLimited: true });
+  assert.deepEqual(limited.calls, ['contacts.ResolvePhone', 'contacts.GetContacts', 'contacts.ImportContacts']);
+});
+
+test('lookup by phone: a contact whose number is hidden, found only by the import, gets its saved name back and is not deleted', async () => {
+  // Saved without their number (added by @username): the contacts check cannot match it.
+  const before = user({ contact: true, firstName: 'Camille', lastName: '(archi)', phone: undefined });
+  const { api, calls, requests } = fakeApi({
+    'contacts.ResolvePhone': notOccupied,
+    'contacts.GetContacts': () => new Api.contacts.Contacts({ contacts: [], savedCount: 0, users: [before] }),
+    'contacts.ImportContacts': importFinds,
+    'contacts.AddContact': () => new Api.Updates({ updates: [], users: [before], chats: [], date: 0, seq: 0 }),
+    'users.GetFullUser': () => fullUser({}, [before]),
+  });
+  const r = await lookupPhone(api, PHONE);
+  assert.ok(r.found);
+  assert.equal(r.via, 'saved_contact');
+  assert.equal(r.profile.savedAs, 'Camille (archi)');
+  assert.equal(r.profile.firstName, undefined);
+  assert.equal(r.renameFailed, undefined);
+  assert.ok(!calls.includes('contacts.DeleteContacts'), 'the user\'s own contact is kept');
+  const add = requests.find((q) => q.className === 'contacts.AddContact') as Api.contacts.AddContact;
+  assert.equal(add.firstName, 'Camille');
+  assert.equal(add.lastName, '(archi)');
+  assert.equal((add.id as Api.InputUser).userId.toString(), ID.toString());
+  assert.ok(!add.addPhonePrivacyException, 'the user\'s own number is not shared');
+
+  const refused = fakeApi({
+    'contacts.ResolvePhone': notOccupied,
+    'contacts.GetContacts': () => new Api.contacts.Contacts({ contacts: [], savedCount: 0, users: [before] }),
+    'contacts.ImportContacts': importFinds,
+    'contacts.AddContact': (req) => {
+      throw flood(600, req);
+    },
+    'users.GetFullUser': () => fullUser({}, [before]),
+  });
+  const q = await lookupPhone(refused.api, PHONE);
+  assert.ok(q.found);
+  assert.match(q.renameFailed ?? '', /wait 600 seconds/);
+  assert.ok(!refused.calls.includes('contacts.DeleteContacts'));
+});
+
+test('lookup by phone: a photo the user set for a contact is not shown as theirs', async () => {
+  const own = new Api.Photo({ id: bigInt(11), accessHash: bigInt(2), fileReference: Buffer.alloc(0), date: 0, dcId: 4, sizes: [new Api.PhotoSize({ type: 'a', w: 160, h: 160, size: 1200 })] });
+  const saved = user({ contact: true, phone: PHONE, photo: new Api.UserProfilePhoto({ photoId: bigInt(12), dcId: 4, personal: true }) });
+  const { api, calls } = fakeApi({
+    'contacts.ResolvePhone': () => new Api.contacts.ResolvedPeer({ peer: new Api.PeerUser({ userId: ID }), chats: [], users: [saved] }),
+    'users.GetFullUser': () => fullUser({ profilePhoto: own, personalPhoto: new Api.Photo({ id: bigInt(12), accessHash: bigInt(3), fileReference: Buffer.alloc(0), date: 0, dcId: 4, sizes: [] }) }, [saved]),
+  });
+  const r = await lookupPhone(api, PHONE);
+  assert.ok(r.found);
+  assert.deepEqual(r.profile.photo, { data: PUBLIC_PHOTO, mimeType: 'image/jpeg' }, 'their own photo, not marked public');
+  assert.ok(!calls.includes('downloadProfilePhoto small'), 'not the personal photo');
+  assert.ok(calls.includes('downloadMedia a'));
 });
 
 test('lookup by phone: a FLOOD_WAIT is returned with its wait, never retried', async () => {

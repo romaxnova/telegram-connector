@@ -412,12 +412,35 @@ test('lookup phone: national numbers refused, a FLOOD_WAIT returned with its wai
   ctx.tg.phoneResults.set('+33612345678', new TelegramError('Telegram asks to wait 3600 seconds before trying again (too many requests).'));
   const flood = await call(lookupPhoneTool, { phone: '+33612345678' }, ctx);
   assert.equal(flood.isError, true);
-  assert.match(flood.text, /Telegram asks to wait 3600 seconds \(about 60 minutes\) before more lookups \(FLOOD_WAIT\)\. Tell the user; do not retry before then\./);
+  assert.match(flood.text, /Telegram asks to wait 3600 seconds \(about 60 minutes\) before more lookups \(FLOOD_WAIT\)\. Lookups are paused until then\. Tell the user; do not retry before then\./);
   assert.equal(lookups.used('phone'), 1, 'it reached Telegram: counted');
   assert.deepEqual(ctx.tg.lookedUp, ['+33612345678'], 'asked once');
+
+  // Enforced, not only said: no lookup of either kind reaches Telegram before the wait is over.
   clock.now += 5000;
+  const paused = await call(lookupUsernameTool, { username: 'durov' }, ctx);
+  assert.equal(paused.isError, true);
+  assert.match(paused.text, /lookups are paused until 2026-12-05 17:00 Europe\/Paris, in about 60 minutes\. Asking earlier only makes Telegram lengthen the wait/);
+  assert.deepEqual(ctx.tg.lookedUp, ['+33612345678'], 'Telegram not asked');
+  assert.equal(lookups.used('username'), 0, 'not counted');
+
+  clock.now += 3600_000;
   ctx.tg.phoneResults.set('+33612345678', new TelegramError('Telegram asks to wait 7200 seconds before trying again (too many requests).'));
   assert.match((await call(lookupPhoneTool, { phone: '+33612345678' }, ctx)).text, /about 2 hours/);
+});
+
+test('lookup phone: a number left in the address book or a contact left renamed is said, for the user to fix', async () => {
+  const { ctx, clock } = lookupContext();
+  ctx.tg.phoneResults.set('+33700000005', { found: false, cleanupFailed: 'FLOOD_WAIT: Telegram asks to wait 900 seconds' });
+  const none = json(await call(lookupPhoneTool, { phone: '+33700000005' }, ctx));
+  assert.equal(none.found, false);
+  assert.match(none.cleanup_failed, /could not be removed again from the user's synced Telegram address book .*under the name "Lookup"/);
+
+  clock.now += 5000;
+  ctx.tg.phoneResults.set('+33700000006', { found: true, via: 'saved_contact', renameFailed: 'FLOOD_WAIT: Telegram asks to wait 600 seconds', profile: { id: '78', kind: 'user', savedAs: 'Camille (archi)', usernames: [] } });
+  const renamed = json(await call(lookupPhoneTool, { phone: '+33700000006' }, ctx));
+  assert.match(renamed.rename_failed, /renamed the contact "Lookup"\. Its saved name "Camille \(archi\)" could not be put back/);
+  assert.equal(renamed.cleanup_failed, undefined);
 });
 
 test('lookups: each kind has its own allowance, the 5-second spacing is shared, refusals say when to retry', async () => {

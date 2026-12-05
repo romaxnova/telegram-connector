@@ -382,7 +382,8 @@ export class TelegramService implements TelegramPort {
 
   async lookupPhone(phone: string): Promise<PhoneLookup> {
     const r = await this.call((c) => lookupPhone(this.lookupApi(c), phone));
-    if (r.found && r.cleanupFailed) this.log.warn('telegram lookup: the temporary contact could not be removed', { error: r.cleanupFailed });
+    if (r.cleanupFailed) this.log.warn('telegram lookup: the temporary contact could not be removed', { error: r.cleanupFailed });
+    if (r.found && r.renameFailed) this.log.warn('telegram lookup: a contact renamed by the import could not get its name back', { error: r.renameFailed });
     return r;
   }
 

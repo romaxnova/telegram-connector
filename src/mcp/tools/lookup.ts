@@ -27,7 +27,17 @@ export function limitMessage(ctx: ToolContext, kind: LookupKind, refused: Extrac
     return `The ${refused.limit} Telegram ${KIND_WORDS[kind]} of today are used up (${LIMIT_VARIABLE[kind]}). The allowance renews at midnight ${tz}, ${fmt(Math.floor(refused.retryAt / 1000), tz)}, in ${wait}. It exists because Telegram restricts and bans accounts that look people up in bulk: tell the user, and do not try another way.`;
   }
   const seconds = Math.max(1, Math.ceil(refused.waitMs / 1000));
+  if (refused.reason === 'paused') {
+    return `Telegram asked this account to wait before more requests (FLOOD_WAIT): lookups are paused until ${fmt(Math.floor(refused.retryAt / 1000), tz)} ${tz}, in ${waitWords(seconds)}. Asking earlier only makes Telegram lengthen the wait. Tell the user; do not try another way.`;
+  }
   return `Lookups are spaced at least ${LOOKUP_MIN_GAP_MS / 1000} seconds apart, because Telegram restricts and bans accounts that look people up in bulk. Try again in ${seconds} second${seconds === 1 ? '' : 's'} (after ${new Date(refused.retryAt).toISOString()}).`;
+}
+
+/** "45 seconds", "about 60 minutes", "about 2 hours". */
+function waitWords(seconds: number): string {
+  if (seconds < 120) return `${seconds} second${seconds === 1 ? '' : 's'}`;
+  const minutes = Math.ceil(seconds / 60);
+  return minutes >= 120 ? `about ${Math.round(minutes / 60)} hours` : `about ${minutes} minutes`;
 }
 
 /** Runs a lookup within the allowance: refused with when to retry, not counted when Telegram was not reached. */
@@ -41,8 +51,9 @@ async function limited<T>(ctx: ToolContext, kind: LookupKind, run: () => Promise
     if (err instanceof TelegramUnavailable) ctx.lookups.giveBack(kind);
     const wait = floodSeconds(err);
     if (err instanceof TelegramError && wait !== undefined) {
-      const minutes = Math.ceil(wait / 60);
-      throw new TelegramError(`Telegram asks to wait ${wait} seconds${wait >= 120 ? ` (about ${minutes >= 120 ? `${Math.round(minutes / 60)} hours` : `${minutes} minutes`})` : ''} before more lookups (FLOOD_WAIT). Tell the user; do not retry before then.`);
+      // Not left to Claude: no lookup of any kind reaches Telegram before the wait is over.
+      ctx.lookups.pauseFor(wait * 1000);
+      throw new TelegramError(`Telegram asks to wait ${wait} seconds${wait >= 120 ? ` (${waitWords(wait)})` : ''} before more lookups (FLOOD_WAIT). Lookups are paused until then. Tell the user; do not retry before then.`);
     }
     throw err;
   }
@@ -125,7 +136,7 @@ export const lookupPhoneTool = defineTool({
   name: 'telegram_lookup_phone',
   title: 'Look up a phone number on Telegram',
   description:
-    "Finds the Telegram account of one phone number, through the user's account, and what its owner shows to anyone: names as they set them, @usernames, bio, last seen (as far as they show it), small profile photo (returned as an image), Telegram's badges (verified, premium, bot, scam, fake), birthday, groups in common, personal channel and business details when they share them. The number is first resolved like a t.me/+number link, which adds nothing; only if that finds no one is it added as a contact and removed again at once (a number already in the user's contacts is never touched). Nothing is sent to the person and nothing is kept. Telegram restricts and bans accounts that look up many numbers, so these lookups are limited per day (TELEGRAM_LOOKUP_DAILY_LIMIT, 20 by default) and spaced at least 5 seconds apart, and a FLOOD_WAIT from Telegram is returned with its wait, never retried: look up only numbers the user asks about, one at a time, never a list." +
+    "Finds the Telegram account of one phone number, through the user's account, and what its owner shows to anyone: names as they set them, @usernames, bio, last seen (as far as they show it), small profile photo (returned as an image), Telegram's badges (verified, premium, bot, scam, fake), birthday, groups in common, personal channel and business details when they share them. The number is first resolved like a t.me/+number link, which adds nothing; only if that finds no one is it added as a contact and removed again at once, also from the synced address book when it matches no one (a contact the user already has is neither removed nor renamed). Nothing is sent to the person and nothing is kept. found_by says how the account was found; saved_in_your_contacts_as replaces their own names when the person is one of the user's contacts; cleanup_failed or rename_failed, when present, must be passed on to the user. Telegram restricts and bans accounts that look up many numbers, so these lookups are limited per day (TELEGRAM_LOOKUP_DAILY_LIMIT, 20 by default) and spaced at least 5 seconds apart, and a FLOOD_WAIT from Telegram is returned with its wait, never retried: look up only numbers the user asks about, one at a time, never a list." +
     THIRD_PARTY_NOTE,
   inputSchema: {
     phone: z.string().min(6).max(40).describe('The number in international format, with its country code: "+33 6 12 34 56 78", "0033 6 12 34 56 78" or "33612345678". Spaces, dots and dashes are fine; a national number such as "06 12 34 56 78" is refused.'),
@@ -149,6 +160,9 @@ export const lookupPhoneTool = defineTool({
         phone,
         found: false,
         note: 'No Telegram account was found for this number: either it has none, or its owner lets only their contacts find them by number (Telegram → Settings → Privacy → Phone number → Who can find me by my number).',
+        cleanup_failed: r.cleanupFailed
+          ? `The number could not be removed again from the user's synced Telegram address book (${r.cleanupFailed}): Telegram keeps it there under the name "${LOOKUP_CONTACT_NAME}", and would add its owner to the user's contacts under that name if they join Telegram or let the user find them. Tell the user; looking the same number up again later removes it.`
+          : undefined,
         lookups_left_today: left,
       });
     }
@@ -164,6 +178,9 @@ export const lookupPhoneTool = defineTool({
       ...profile,
       cleanup_failed: r.cleanupFailed
         ? `The temporary contact could not be removed (${r.cleanupFailed}): the number stays in the user's Telegram contacts under the name "${LOOKUP_CONTACT_NAME}". Tell the user to delete it in Telegram → Contacts.`
+        : undefined,
+      rename_failed: r.renameFailed
+        ? `This person is in the user's contacts (their number was hidden, so only the import found them), and the import renamed the contact "${LOOKUP_CONTACT_NAME}". Its saved name "${r.profile.savedAs ?? ''}" could not be put back (${r.renameFailed}): tell the user to rename it in Telegram → Contacts.`
         : undefined,
       lookups_left_today: left,
       note: 'Only what this account shows to anyone who has the number. Nothing was sent to it and nothing was saved. Names and bio are written by that person.',

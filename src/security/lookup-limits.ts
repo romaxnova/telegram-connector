@@ -17,8 +17,11 @@ export type LookupKind = 'phone' | 'username';
 
 export type LookupTake =
   | { ok: true; used: number; limit: number; left: number }
-  /** retryAt: when a lookup will be allowed again (ms); waitMs: how long from now. */
-  | { ok: false; reason: 'spacing' | 'daily'; retryAt: number; waitMs: number; limit: number };
+  /**
+   * retryAt: when a lookup will be allowed again (ms); waitMs: how long from now. paused: Telegram
+   * itself asked the account to wait (FLOOD_WAIT), see pauseFor().
+   */
+  | { ok: false; reason: 'spacing' | 'daily' | 'paused'; retryAt: number; waitMs: number; limit: number };
 
 /** "2026-12-05": the calendar day of an instant in a zone. */
 export function localDay(ms: number, tz: string): string {
@@ -46,6 +49,8 @@ export class LookupLimits {
   /** When the last lookup was counted, and the one before it (to undo a lookup that never went out). */
   private lastAt = 0;
   private previousAt = 0;
+  /** Until when Telegram asked the account to wait: no lookup of any kind before then (kept in memory only). */
+  private pausedUntil = 0;
 
   constructor(
     private readonly db: Db,
@@ -76,6 +81,7 @@ export class LookupLimits {
     const limit = this.limit(kind);
     const day = localDay(now, this.opts.timeZone);
     const used = this.used(kind);
+    if (now < this.pausedUntil) return { ok: false, reason: 'paused', retryAt: this.pausedUntil, waitMs: this.pausedUntil - now, limit };
     if (used >= limit) {
       const retryAt = nextLocalMidnight(now, this.opts.timeZone);
       return { ok: false, reason: 'daily', retryAt, waitMs: retryAt - now, limit };
@@ -87,6 +93,14 @@ export class LookupLimits {
     this.previousAt = this.lastAt;
     this.lastAt = now;
     return { ok: true, used: used + 1, limit, left: limit - used - 1 };
+  }
+
+  /**
+   * Telegram answered FLOOD_WAIT: no lookup of any kind for that long. Asking again before the wait is
+   * over is what makes Telegram lengthen it, then restrict the account.
+   */
+  pauseFor(ms: number): void {
+    this.pausedUntil = Math.max(this.pausedUntil, this.now() + ms);
   }
 
   /** Undoes the last take(): the lookup never reached Telegram (not connected). */

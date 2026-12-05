@@ -62,3 +62,16 @@ test('lookups: phone numbers and usernames have their own allowance, and one spa
   clock.now += 4000;
   assert.deepEqual(l.take('username'), { ok: true, used: 2, limit: 2, left: 0 });
 });
+
+test('lookups: a FLOOD_WAIT from Telegram pauses every kind until it is over, without counting', () => {
+  const { l, clock } = limits(5);
+  assert.equal(l.take('phone').ok, true);
+  l.pauseFor(600_000);
+  clock.now += 10_000;
+  assert.deepEqual(l.take('username'), { ok: false, reason: 'paused', retryAt: clock.now + 590_000, waitMs: 590_000, limit: 2 });
+  l.pauseFor(1000);
+  assert.equal((l.take('phone') as { retryAt: number }).retryAt, clock.now + 590_000, 'a shorter wait does not cut a longer one');
+  clock.now += 590_000;
+  assert.equal(l.take('phone').ok, true);
+  assert.deepEqual([l.used('phone'), l.used('username')], [2, 0]);
+});

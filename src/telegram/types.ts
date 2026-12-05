@@ -168,9 +168,14 @@ export type PhoneLookup =
       via: 'phone_link' | 'contact_import' | 'saved_contact';
       /** Set when the temporary contact could not be removed: what Telegram said. */
       cleanupFailed?: string;
+      /** Set when a contact the import renamed could not get its saved name back: what Telegram said. */
+      renameFailed?: string;
     }
-  /** importLimited: Telegram put the number in retry_contacts (too many contacts added recently). */
-  | { found: false; importLimited?: boolean };
+  /**
+   * importLimited: Telegram put the number in retry_contacts (too many contacts added recently).
+   * cleanupFailed: the imported number could not be removed from the address book again.
+   */
+  | { found: false; importLimited?: boolean; cleanupFailed?: string };
 
 export type UsernameLookup = { found: true; profile: PublicProfile } | { found: false };
 
