@@ -7,20 +7,20 @@ import { defineTool, jsonResult, textResult, ToolInputError, type ToolContext } 
 import { chatParam, fmt, fold, messageId, messageLine, parseWhen, resolveChat, sinceParam, THIRD_PARTY_NOTE, untilParam } from './common.js';
 import type { ChatInfo, MessageInfo } from '../../telegram/types.js';
 import { isKnownChat, knownChats } from '../../security/approvals.js';
-import { messageWarnings, previewWarnings, SECURITY_NOTE, warningSuffix } from '../../security/warnings.js';
+import { screenMessage, screenPreview, SECURITY_NOTE, warningSuffix } from '../../security/warnings.js';
 
 /** The account never wrote in this chat (as far as Telegram said) and it is not a saved contact. */
 function unknownSender(chat: ChatInfo, known: boolean | undefined): boolean {
   return known === false && !chat.contact;
 }
 
-/** The messages the given ones reply to, when they are not in the page already (one request). */
-async function quotedOf(ctx: ToolContext, chatId: string, messages: MessageInfo[]): Promise<Map<number, MessageInfo>> {
+/** The messages the given ones reply to, when they are not in the page already (one request), screened like the page. */
+async function quotedOf(ctx: ToolContext, chatId: string, messages: MessageInfo[], screen: (m: MessageInfo) => MessageInfo): Promise<Map<number, MessageInfo>> {
   const byId = new Map(messages.map((m) => [m.id, m]));
   const missing = [...new Set(messages.map((m) => m.replyToId).filter((id): id is number => Boolean(id) && !byId.has(id!)))].slice(0, 50);
   if (missing.length) {
     try {
-      for (const m of await ctx.tg.messages(chatId, missing)) byId.set(m.id, m);
+      for (const m of await ctx.tg.messages(chatId, missing)) byId.set(m.id, screen(m));
     } catch {
       // Quotes are a nicety: the transcript stands without them.
     }
@@ -53,7 +53,7 @@ export const statusTool = defineTool({
 
 function chatRow(ctx: ToolContext, c: ChatInfo, known?: boolean) {
   const tz = ctx.config.defaultTimezone;
-  const warning = previewWarnings(c, known !== true);
+  const { preview, warnings: warning } = screenPreview(c, known !== true, ctx.recentRisk);
   return {
     chat_id: c.id,
     name: c.name,
@@ -63,7 +63,7 @@ function chatRow(ctx: ToolContext, c: ChatInfo, known?: boolean) {
     unread: c.unread || undefined,
     mentions: c.mentions,
     last_message_at: c.lastDate ? fmt(c.lastDate, tz) : undefined,
-    last_message: c.lastPreview,
+    last_message: preview,
     warning,
     unknown_sender: unknownSender(c, known) || undefined,
     members: c.members,
@@ -141,13 +141,11 @@ export const readChatTool = defineTool({
       unknownSender(chat, known) ? '\nunknown_sender: true (the user has never written in this chat and it is not a saved contact)' : ''
     }`;
     if (!messages.length) return textResult(`${header}\n\nNo messages in that window.`);
-    const quoted = await quotedOf(ctx, chat.id, messages);
-    let warned = false;
-    const lines = messages.map((m) => {
-      const warning = messageWarnings(m, chat, known !== true);
-      if (warning.length) warned = true;
-      return `${messageLine(ctx, m, { quoted })}${warningSuffix(warning)}`;
-    });
+    const screen = (m: MessageInfo) => screenMessage(m, chat, known !== true, ctx.recentRisk);
+    const shown = messages.map(screen);
+    const quoted = await quotedOf(ctx, chat.id, shown.map((x) => x.message), (m) => screen(m).message);
+    const warned = shown.some((x) => x.warnings.length);
+    const lines = shown.map(({ message, warnings }) => `${messageLine(ctx, message, { quoted })}${warningSuffix(warnings)}`);
     const first = messages[0]!;
     const last = messages[messages.length - 1]!;
     const footer = fromStart
@@ -189,9 +187,9 @@ export const searchTool = defineTool({
     let warned = false;
     const lines = hits.map((m) => {
       const c = chatOf(m.chatId);
-      const warning = messageWarnings(m, dialogs.has(m.chatId) ? c : undefined, known.get(m.chatId) !== true);
+      const { message, warnings: warning } = screenMessage(m, dialogs.has(m.chatId) ? c : undefined, known.get(m.chatId) !== true, ctx.recentRisk);
       if (warning.length) warned = true;
-      const line = messageLine(ctx, m, { chatName: chat ? undefined : `${c.name} (chat_id ${m.chatId})` });
+      const line = messageLine(ctx, message, { chatName: chat ? undefined : `${c.name} (chat_id ${m.chatId})` });
       return `${line}${warningSuffix(warning)}${!m.out && unknownSender(c, known.get(m.chatId)) ? ' {unknown_sender: true}' : ''}`;
     });
     return textResult(`Times in ${tz}.\n${lines.join('\n')}${warned ? `\n\nsecurity_note: ${SECURITY_NOTE}` : ''}`);

@@ -3,6 +3,7 @@
  */
 import { ScheduledSender, ScheduledStore } from './schedule/scheduled.js';
 import { ApprovalStore } from './security/approvals.js';
+import { RiskWindow } from './security/warnings.js';
 import sharp from 'sharp';
 import { MediaTextCache } from './media/media-text.js';
 import { loadConfig, ConfigError } from './config.js';
@@ -60,12 +61,15 @@ function main(): void {
   const mediaText = new MediaTextCache(db, keys);
   const scheduled = new ScheduledStore(db, keys);
   const approvals = new ApprovalStore(db, keys);
+  // Set for 30 minutes when Claude reads a message that tried to steer it or asked for a code; memory only.
+  const recentRisk = new RiskWindow();
   tg.onLogout = () => {
     mediaText.clear();
     scheduled.clear();
     approvals.clear();
+    recentRisk.clear();
   };
-  const app = createApp({ config, log, store, clients, provider, tools: allTools, tg, uploads, mediaText, scheduled, approvals });
+  const app = createApp({ config, log, store, clients, provider, tools: allTools, tg, uploads, mediaText, scheduled, approvals, recentRisk });
   const server = app.listen(config.port, '0.0.0.0', (err?: Error) => {
     if (err) {
       log.error('could not start listening', { port: config.port, error: err.message });

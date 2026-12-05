@@ -9,6 +9,7 @@ import { runTool } from './mcp/server.js';
 import { UploadStore } from './uploads.js';
 import { openDatabase } from './db.js';
 import { ApprovalStore } from './security/approvals.js';
+import { RiskWindow } from './security/warnings.js';
 import type { ChatInfo, HistoryOptions, LinkState, MessageInfo, OutgoingFile, SearchOptions, TelegramPort } from './telegram/types.js';
 
 export const TEST_KEY = Buffer.alloc(32, 7);
@@ -127,7 +128,7 @@ export class FakeTelegram implements TelegramPort {
 }
 
 export function testContext(overrides: Partial<ToolContext> = {}): ToolContext & { tg: FakeTelegram } {
-  return { config: testConfig(), log: silentLogger, uploads: new UploadStore(), tg: new FakeTelegram(), approvals: new ApprovalStore(openDatabase(':memory:'), [TEST_KEY]), ...overrides } as ToolContext & {
+  return { config: testConfig(), log: silentLogger, uploads: new UploadStore(), tg: new FakeTelegram(), approvals: new ApprovalStore(openDatabase(':memory:'), [TEST_KEY]), recentRisk: new RiskWindow(), ...overrides } as ToolContext & {
     tg: FakeTelegram;
   };
 }
