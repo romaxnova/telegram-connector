@@ -534,3 +534,17 @@ test('delete: the own messages of the user are deleted for everyone; others are 
   assert.match((await call(deleteMessageTool, { chat: GROUP, message_id: theirs.id }, ctx)).text, /Only messages the user sent/);
   assert.equal(ctx.tg.deletions.length, 1);
 });
+
+test('Saved Messages: Telegram marks them incoming, but they belong to the user, so they can be edited and deleted', async () => {
+  const ctx = seeded();
+  const SELF = '2028870789';
+  ctx.tg.state = { state: 'open', since: Date.now(), me: { name: 'Roman', username: 'roman', id: SELF } };
+  ctx.tg.chats.push({ id: SELF, name: 'Roman', kind: 'user', unread: 0, archived: false, pinned: false, lastDate: 1_763_500_000 });
+  const note = ctx.tg.add(SELF, { out: false, senderName: 'Roman', senderId: SELF, text: 'Test' });
+  const edited = await call(editMessageTool, { chat: 'me', message_id: note.id, text: 'Test 2' }, ctx);
+  assert.equal(edited.isError, false, edited.text);
+  assert.deepEqual(ctx.tg.edits.at(-1), { chatId: SELF, messageId: note.id, text: 'Test 2' });
+  const deleted = await call(deleteMessageTool, { chat: 'me', message_id: note.id }, ctx);
+  assert.equal(deleted.isError, false, deleted.text);
+  assert.deepEqual(ctx.tg.deletions.at(-1), { chatId: SELF, messageId: note.id });
+});

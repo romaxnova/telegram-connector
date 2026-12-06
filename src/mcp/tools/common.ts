@@ -79,8 +79,8 @@ const SELF_NAMES = new Set(
 async function selfChat(ctx: ToolContext, dialogs: ChatInfo[]): Promise<ChatInfo | undefined> {
   const s = ctx.tg.status();
   if (s.state !== 'open') return undefined;
-  const { username, phone } = s.me;
-  const hit = dialogs.find((c) => (username && c.username?.toLowerCase() === username.toLowerCase()) || (phone && c.phone === phone));
+  const { username, phone, id } = s.me;
+  const hit = dialogs.find((c) => (id && c.id === id) || (username && c.username?.toLowerCase() === username.toLowerCase()) || (phone && c.phone === phone));
   if (hit) return hit;
   return username ? ctx.tg.resolve(`@${username}`).catch(() => undefined) : undefined;
 }

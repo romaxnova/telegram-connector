@@ -341,6 +341,14 @@ export const reactTool = defineTool({
   },
 });
 
+/** Whether the user wrote this message: Telegram marks the ones in Saved Messages as incoming. */
+function ownMessage(ctx: ToolContext, chatId: string, m: { out: boolean; senderId?: string }): boolean {
+  if (m.out) return true;
+  const st = ctx.tg.status();
+  const me = st.state === 'open' ? st.me.id : undefined;
+  return Boolean(me && (chatId === me || m.senderId === me));
+}
+
 export const editMessageTool = defineTool({
   name: 'telegram_edit_message',
   title: 'Edit a sent Telegram message',
@@ -360,7 +368,7 @@ export const editMessageTool = defineTool({
     const id = messageId(args.message_id);
     const [m] = await ctx.tg.messages(chat.id, [id]);
     if (!m) throw new ToolInputError(`No message ${id} in ${chat.name}.`);
-    if (!m.out) return errorResult('Only messages the user sent can be edited.');
+    if (!ownMessage(ctx, chat.id, m)) return errorResult('Only messages the user sent can be edited.');
     if (m.media && args.text.length > 1024) return errorResult('A caption is limited to 1024 characters.');
     if ((m.text ?? '') === args.text) return jsonResult({ edited: false, note: 'The new text is the same as the current one.' });
     await ctx.tg.editText(chat.id, id, args.text);
@@ -383,7 +391,7 @@ export const deleteMessageTool = defineTool({
     const id = messageId(args.message_id);
     const [m] = await ctx.tg.messages(chat.id, [id]);
     if (!m) throw new ToolInputError(`No message ${id} in ${chat.name} (it may be deleted already).`);
-    if (!m.out) return errorResult("Only messages the user sent can be deleted for everyone from here.");
+    if (!ownMessage(ctx, chat.id, m)) return errorResult("Only messages the user sent can be deleted for everyone from here.");
     await ctx.tg.deleteForEveryone(chat.id, id);
     return jsonResult({ deleted: true, chat: chat.name, message_id: id, was: m.media?.filename ?? ((m.text ?? '').slice(0, 120) || m.kind) });
   },
