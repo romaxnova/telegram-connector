@@ -6,6 +6,20 @@ Let Claude read and search your Telegram chats, groups and channels, read the fi
 
 You run your own private copy. It logs in to your Telegram account like another Telegram app, through Telegram's official client API. Telegram keeps your whole history on its servers, so Claude can read any chat back to its first message. This server stores only the login session, encrypted.
 
+## How it works
+
+```mermaid
+flowchart LR
+    U(["You, in Claude"]) --> C["Claude"]
+    C -- MCP over HTTPS --> S["<b>Your server</b><br/>Telegram Connector"]
+    S -- official client API --> T["Telegram<br/>chats, groups, channels, bots"]
+    S --- K[("Encrypted login session<br/>no messages stored")]
+    S <-. files .-> G["G-Spot Assistant<br/>Gmail and Drive"]
+    S <-. files .-> W["WhatsApp Connector"]
+```
+
+The server logs in to your account like another Telegram app. Telegram keeps the history, so nothing but the session is stored. Files move straight between your connectors, never through Claude.
+
 ## What you can ask Claude
 
 - "What did I miss in my Telegram groups today?"
